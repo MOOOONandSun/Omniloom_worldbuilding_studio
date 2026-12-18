@@ -2,8 +2,10 @@ import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { z } from 'zod'
 import { randomUUID } from 'node:crypto'
 import { databaseGenerationHeader } from '../../shared/backups.js'
-import { createBackup, exportProject, listBackups, previewBackup, restoreBackup } from './store.js'
-import { importProject, projectImportLimit } from './project-import.js'
+import type { Readable } from 'node:stream'
+import { createBackup, listBackups, previewBackup, restoreBackup } from './store.js'
+import { importProject } from './project-import.js'
+import { exportFile, limits, measureProject, receiveFile, temporaryTransfer, TransferLimitError } from './project-file.js'
 
 const params = z.strictObject({ id: z.uuid() })
 const confirm = z.strictObject({ confirm: z.literal('恢复整库'), token: z.string().regex(/^[a-f0-9]{64}$/) })
@@ -47,16 +49,38 @@ export function registerBackups(api: FastifyInstance) {
     reply.header(databaseGenerationHeader, generation)
     return result
   })
-  api.post('/projects/import', { bodyLimit: projectImportLimit }, async (request, reply) => {
-    if (request.server.publicMode) {
-      return reply.code(403).send({ code: 'PUBLIC_MODE_DISABLED', message: '公网内测仅开放导出；请在本机版导入' })
-    }
-    return reply.code(201).send(importProject(database(request), request.body))
+  api.register(async imports => {
+    // Only this route consumes raw bytes. Authorization runs before any temporary files are opened.
+    imports.removeContentTypeParser('application/json')
+    imports.addContentTypeParser(['application/json', 'application/octet-stream'], (_request, stream, done) => {
+      done(null, { stream })
+    })
+    imports.post<{ Body: { stream: Readable } }>('/projects/import', { bodyLimit: limits.maxBytes }, async (request, reply) => {
+      if (request.server.publicMode) {
+        return reply.code(403).send({ code: 'PUBLIC_MODE_DISABLED', message: '公网内测仅开放导出，请在本机版导入' })
+      }
+      if (Number(request.headers['content-length']) > limits.maxBytes) {
+        request.body.stream.resume()
+        throw new TransferLimitError()
+      }
+      const work = temporaryTransfer()
+      try {
+        await receiveFile(request.body.stream, work.file)
+        if (pending.get(request) !== generation) {
+          return reply.code(409).send({ code: 'RESTORED', message: '上传期间已恢复整库，请刷新后重新导入' })
+        }
+        return reply.code(201).send(importProject(database(request), work))
+      } finally {
+        work.cleanup()
+      }
+    })
   })
+  api.get('/projects/:id/export/preview', async request => measureProject(database(request), params.parse(request.params).id))
   api.get('/projects/:id/export', async (request, reply) => {
     const { id } = params.parse(request.params)
-    const data = exportProject(database(request), id)
+    const { stream, bytes } = exportFile(database(request), id)
+    reply.raw.once('close', () => stream.destroy())
     return reply.header('Content-Disposition', `attachment; filename="omniloom-${id}.json"`)
-      .type('application/json; charset=utf-8').send(JSON.stringify(data, null, 2))
+      .header('Content-Length', bytes).type('application/json; charset=utf-8').send(stream)
   })
 }

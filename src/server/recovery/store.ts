@@ -376,17 +376,3 @@ export function restoreBackup(db: DatabaseSync, id: string, token: string): Rest
     })
   })
 }
-
-export function exportProject(db: DatabaseSync, id: string) {
-  return transaction(db, () => {
-    if (!db.prepare('SELECT 1 FROM worlds WHERE id = ?').get(id)) {
-      throw new ProjectRequestError(404, 'PROJECT_NOT_FOUND', '找不到该项目')
-    }
-    const data = Object.fromEntries(tables.map(table => {
-      const key = table === 'worlds' ? 'id' : 'world_id'
-      return [table, db.prepare(`SELECT * FROM ${table} WHERE ${key} = ?`).all(id)]
-    }))
-    return { application: 'omniloom', format: 'project-json', version: 6, schemaVersion: currentSchemaVersion,
-      exportedAt: new Date().toISOString(), projectId: id, data }
-  })
-}
