@@ -1,7 +1,7 @@
 {
   "name": "omniloom",
   "description": "织界（Omniloom）· 通用动态世界观构建工作台 · Dynamic Worldbuilding Studio",
-  "version": "0.2.0",
+  "version": "0.5.0",
   "private": true,
   "type": "module",
   "engines": {

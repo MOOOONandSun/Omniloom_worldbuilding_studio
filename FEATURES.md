@@ -1,6 +1,6 @@
 # 织界（Omniloom）功能清单
 
-V0.1 已覆盖 F01–F08 的原型范围，详见[验收记录](docs/T09.md)。F02 使用可恢复的归档。F07 提供整库备份恢复与单项目 JSON 导出。F08 仅记录事件。F09–F13 已在 [V0.2](docs/releases/v0.2.md) 实现并验收；[F14–F18 后端](docs/releases/v0.3-backend.md) 和 [V0.3 配套界面](docs/reviews/v0.3-evaluation.md) 已验收。[F19–F20 的 V0.4 后端已验收](docs/releases/v0.4-backend.md)，配套界面待接入。F21 及以后仍为规划或候选。
+V0.1 已覆盖 F01–F08 的原型范围；F09–F13 已在 V0.2 实现并验收；F14–F18 已在 V0.3 实现并验收；F19–F20 已在 V0.4 实现并验收；F21 已在 [V0.5 后端](docs/releases/v0.5-backend.md) 与 [V0.5 前端](docs/releases/v0.5-frontend.md) 完成联合验收。F22 及以后仍为规划或候选。
 
 | ID | 功能 | 版本 | 验收要点 |
 |---|---|---|---|
