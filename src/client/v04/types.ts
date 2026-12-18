@@ -24,6 +24,13 @@ export interface PageResult<T> {
   nextOffset: number | null
 }
 
+export function mergePagedItems<T extends { id: string }>(prev: T[], next: T[], append: boolean): T[] {
+  if (!append) return next
+  const seen = new Set(prev.map(item => item.id))
+  const added = next.filter(item => !seen.has(item.id))
+  return added.length ? [...prev, ...added] : prev
+}
+
 export interface BuiltinTemplate {
   key: string
   title: string

@@ -1,14 +1,14 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { comparison, formulaOperator, formulaUnary, simulationLimits, variableKey } from '../../shared/simulation'
 import type { Condition, Formula, Program, SimulationRule } from '../../shared/simulation'
 import { request } from '../api'
 import type { Run } from '../main'
 import { RemoteStatus, useRemote } from '../history/common'
 import {
-  binaryOpLabels, comparisonLabels, formatCondition, formatFormula, unaryOpLabels,
+  binaryOpLabels, comparisonLabels, formatCondition, formatFormula, mergePagedItems, unaryOpLabels,
 } from './types'
 import type {
-  BuiltinTemplate, PageResult, RuleSetCreateResult, RuleSetDetail, RuleSetSummary, RuleVersionDetail,
+  BuiltinTemplate, PageResult, RuleSetCreateResult, RuleSetDetail, RuleSetSummary, RuleVersionDetail, RuleVersionSummary,
 } from './types'
 import './v04.css'
 
@@ -499,17 +499,84 @@ export function RuleSetsManager({
   const [newProgram, setNewProgram] = useState<Program>({ rules: [] })
   const [editingNewVersion, setEditingNewVersion] = useState<Program>()
 
-  const setsRemote = useRemote<PageResult<RuleSetSummary>>(`${root}/v04/rule-sets?limit=100&offset=0`, refreshKey)
-  const ruleSets = setsRemote.value?.items ?? []
+  // Paginated rule sets (V0.4 nextOffset protocol)
+  const [ruleSets, setRuleSets] = useState<RuleSetSummary[]>([])
+  const [setsNextOffset, setSetsNextOffset] = useState<number | null>(null)
+  const [setsLoaded, setSetsLoaded] = useState(false)
+  const [setsLoadingMore, setSetsLoadingMore] = useState(false)
+  const [setsError, setSetsError] = useState('')
+  const setsReqRef = useRef(0)
+
+  async function fetchRuleSetsPage(offset: number, append: boolean) {
+    const reqId = ++setsReqRef.current
+    if (append) setSetsLoadingMore(true)
+    else setSetsError('')
+    try {
+      const page = await request<PageResult<RuleSetSummary>>(`${root}/v04/rule-sets?limit=100&offset=${offset}`)
+      if (reqId !== setsReqRef.current) return
+      setRuleSets(prev => mergePagedItems(prev, page.items, append))
+      setSetsNextOffset(page.nextOffset)
+      setSetsLoaded(true)
+    } catch (err) {
+      if (reqId !== setsReqRef.current) return
+      setSetsError(err instanceof Error ? err.message : '读取规则集列表失败')
+      setSetsLoaded(true)
+    } finally {
+      if (reqId === setsReqRef.current) setSetsLoadingMore(false)
+    }
+  }
+
+  useEffect(() => {
+    setSetsLoaded(false)
+    setSetsNextOffset(null)
+    void fetchRuleSetsPage(0, false)
+  }, [root, refreshKey])
+
   const effectiveSetId = ruleSets.some(s => s.id === selectedSetId) ? selectedSetId : (ruleSets[0]?.id ?? '')
 
-  const detailRemote = useRemote<RuleSetDetail>(
-    effectiveSetId ? `${root}/v04/rule-sets/${effectiveSetId}?limit=50&offset=0` : '',
-    refreshKey,
-  )
-  const effectiveVerId = detailRemote.value?.items.some(v => v.id === selectedVerId)
+  // Paginated versions for selected rule set (V0.4 nextOffset protocol)
+  const [setDetailMeta, setSetDetailMeta] = useState<{ id: string; name: string; summary: string }>()
+  const [verItems, setVerItems] = useState<RuleVersionSummary[]>([])
+  const [verNextOffset, setVerNextOffset] = useState<number | null>(null)
+  const [verLoaded, setVerLoaded] = useState(false)
+  const [verLoadingMore, setVerLoadingMore] = useState(false)
+  const [verError, setVerError] = useState('')
+  const verReqRef = useRef(0)
+
+  async function fetchVersionsPage(setId: string, offset: number, append: boolean) {
+    const reqId = ++verReqRef.current
+    if (append) setVerLoadingMore(true)
+    else setVerError('')
+    try {
+      const page = await request<RuleSetDetail>(`${root}/v04/rule-sets/${setId}?limit=50&offset=${offset}`)
+      if (reqId !== verReqRef.current) return
+      setSetDetailMeta({ id: page.id, name: page.name, summary: page.summary })
+      setVerItems(prev => mergePagedItems(prev, page.items, append))
+      setVerNextOffset(page.nextOffset)
+      setVerLoaded(true)
+    } catch (err) {
+      if (reqId !== verReqRef.current) return
+      setVerError(err instanceof Error ? err.message : '读取规则版本失败')
+      setVerLoaded(true)
+    } finally {
+      if (reqId === verReqRef.current) setVerLoadingMore(false)
+    }
+  }
+
+  useEffect(() => {
+    verReqRef.current += 1
+    setSetDetailMeta(undefined)
+    setVerItems([])
+    setVerNextOffset(null)
+    setVerLoaded(false)
+    setVerError('')
+    if (!effectiveSetId) return
+    void fetchVersionsPage(effectiveSetId, 0, false)
+  }, [root, effectiveSetId, refreshKey])
+
+  const effectiveVerId = verItems.some(v => v.id === selectedVerId)
     ? selectedVerId
-    : (detailRemote.value?.items[0]?.id ?? '')
+    : (verItems[0]?.id ?? '')
   const verRemote = useRemote<RuleVersionDetail>(
     effectiveVerId ? `${root}/v04/rule-versions/${effectiveVerId}` : '',
     refreshKey,
@@ -535,16 +602,18 @@ export function RuleSetsManager({
   }
 
   function publishNextVersion() {
-    if (readOnly || !detailRemote.value || !editingNewVersion || !editingNewVersion.rules.length) return
-    const latestNum = detailRemote.value.items[0]?.version ?? 1
+    if (readOnly || !setDetailMeta || !editingNewVersion || !editingNewVersion.rules.length) return
+    const targetSetId = setDetailMeta.id
+    const latestNum = verItems[0]?.version ?? 1
     run(async () => {
-      const created = await request<RuleVersionDetail>(`${root}/v04/rule-sets/${detailRemote.value!.id}/versions`, 'POST', {
+      const created = await request<RuleVersionDetail>(`${root}/v04/rule-sets/${targetSetId}/versions`, 'POST', {
         expectedVersion: latestNum,
         program: editingNewVersion,
       })
       setEditingNewVersion(undefined)
       setSelectedVerId(created.id)
-      setRefreshKey(k => k + 1)
+      setRuleSets(prev => prev.map(s => s.id === targetSetId ? { ...s, latestVersion: created.version } : s))
+      await fetchVersionsPage(targetSetId, 0, false)
       onRuleSetsChanged()
     }, `已发布新版本 v${latestNum + 1}`)
   }
@@ -596,33 +665,43 @@ export function RuleSetsManager({
         </div>
       </div>}
 
-      <RemoteStatus error={setsRemote.error} ready={!!setsRemote.value} retry={setsRemote.refresh} />
-      {setsRemote.value && (ruleSets.length ? (
+      <RemoteStatus error={setsError} ready={setsLoaded} retry={() => void fetchRuleSetsPage(0, false)} />
+      {setsLoaded && (ruleSets.length ? (
         <div className="sim-split">
-          <ul className="v03-list">
-            {ruleSets.map(s => (
-              <li key={s.id} className={'v03-item' + (effectiveSetId === s.id ? ' selected' : '')}>
-                <button type="button" className="quiet" style={{ textAlign: 'left', padding: 0 }} onClick={() => {
-                  setSelectedSetId(s.id)
-                  setEditingNewVersion(undefined)
-                }}>
-                  <b>{s.name}</b>
-                </button>
-                <div className="wrap">
-                  <span className="v03-pill accent">最新 v{s.latestVersion}</span>
-                </div>
-                {s.summary && <small>{s.summary}</small>}
-              </li>
-            ))}
-          </ul>
+          <div className="v03-shell" style={{ gap: 10 }}>
+            <ul className="v03-list">
+              {ruleSets.map(s => (
+                <li key={s.id} className={'v03-item' + (effectiveSetId === s.id ? ' selected' : '')}>
+                  <button type="button" className="quiet" style={{ textAlign: 'left', padding: 0 }} onClick={() => {
+                    setSelectedSetId(s.id)
+                    setSelectedVerId('')
+                    setEditingNewVersion(undefined)
+                  }}>
+                    <b>{s.name}</b>
+                  </button>
+                  <div className="wrap">
+                    <span className="v03-pill accent">最新 v{s.latestVersion}</span>
+                  </div>
+                  {s.summary && <small>{s.summary}</small>}
+                </li>
+              ))}
+            </ul>
+            {setsNextOffset !== null && (
+              <button
+                type="button"
+                disabled={setsLoadingMore}
+                onClick={() => void fetchRuleSetsPage(setsNextOffset, true)}
+              >{setsLoadingMore ? '正在加载…' : '加载更多规则集'}</button>
+            )}
+          </div>
 
           <div className="v03-card-alt">
-            <RemoteStatus error={detailRemote.error} ready={!!detailRemote.value} retry={detailRemote.refresh} />
-            {detailRemote.value && <>
+            <RemoteStatus error={verError} ready={verLoaded} retry={() => effectiveSetId && void fetchVersionsPage(effectiveSetId, 0, false)} />
+            {setDetailMeta && <>
               <div className="wrap between">
                 <div>
-                  <h3 style={{ margin: 0 }}>{detailRemote.value.name}</h3>
-                  {detailRemote.value.summary && <small>{detailRemote.value.summary}</small>}
+                  <h3 style={{ margin: 0 }}>{setDetailMeta.name}</h3>
+                  {setDetailMeta.summary && <small>{setDetailMeta.summary}</small>}
                 </div>
                 {pro && !readOnly && verRemote.value && !editingNewVersion && (
                   <button type="button" onClick={() => setEditingNewVersion(structuredClone(verRemote.value!.program))}>
@@ -632,7 +711,7 @@ export function RuleSetsManager({
               </div>
 
               <div className="wrap">
-                {detailRemote.value.items.map(v => (
+                {verItems.map(v => (
                   <button
                     key={v.id}
                     type="button"
@@ -640,6 +719,14 @@ export function RuleSetsManager({
                     onClick={() => setSelectedVerId(v.id)}
                   >v{v.version}</button>
                 ))}
+                {verNextOffset !== null && (
+                  <button
+                    type="button"
+                    className="quiet"
+                    disabled={verLoadingMore}
+                    onClick={() => effectiveSetId && void fetchVersionsPage(effectiveSetId, verNextOffset, true)}
+                  >{verLoadingMore ? '加载中…' : '加载更多版本'}</button>
+                )}
               </div>
 
               {verRemote.value && <>
