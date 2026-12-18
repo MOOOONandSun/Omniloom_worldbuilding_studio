@@ -12,6 +12,8 @@ import { DocumentBodyPreview, DocumentReferences } from '../history/reference'
 import type {
   NovelChapter, NovelOutline, NovelSceneDetail, NovelSummary, NovelVolume, WorldlineBranch,
 } from './types'
+import { OwnerAttachments, SlotImageControl } from '../v05/attachments'
+import type { V05Capabilities } from '../v05/types'
 import './v03.css'
 
 interface SceneDraft {
@@ -63,9 +65,11 @@ function isSceneDirty(draft?: SceneDraft) {
 }
 
 export function NovelsView({
-  root, branches, activeBranchId, overview, calendar, timeSelection, onTimeSelection,
+  projectId, root, branches, activeBranchId, overview, calendar, timeSelection, onTimeSelection,
+  v05Capabilities, attachmentsRefreshToken,
   pro, readOnly, initialNovelId, initialSceneId, onOpenEntity, onOpenEvent, onActiveNovelChange, onDirtyChange, run,
 }: {
+  projectId: string
   root: string
   branches: WorldlineBranch[]
   activeBranchId: string
@@ -73,6 +77,8 @@ export function NovelsView({
   calendar: WorldCalendar
   timeSelection: TimeSelection
   onTimeSelection: (next: TimeSelection) => void
+  v05Capabilities?: V05Capabilities
+  attachmentsRefreshToken?: number
   pro: boolean
   readOnly: boolean
   initialNovelId?: string
@@ -385,6 +391,21 @@ export function NovelsView({
           </div>}
         </div>
 
+        {v05Capabilities && <SlotImageControl
+          projectId={projectId}
+          root={root}
+          ownerType="novel"
+          ownerId={outline.id}
+          role="cover"
+          label="小说封面"
+          monogram={outline.title}
+          capabilities={v05Capabilities}
+          readOnly={readOnly || !!outline.archivedAt}
+          pro={pro}
+          variant="novel-cover"
+          refreshToken={attachmentsRefreshToken}
+        />}
+
         {editNovel && !readOnly && <div className="v03-card-alt">
           <label>标题<input maxLength={120} value={editNovel.title} onChange={e => setEditNovel({ ...editNovel, title: e.target.value })} /></label>
           <label>提要<textarea rows={2} maxLength={10000} value={editNovel.summary} onChange={e => setEditNovel({ ...editNovel, summary: e.target.value })} /></label>
@@ -469,6 +490,17 @@ export function NovelsView({
             </div>)}
           </div>) : <p>尚未创建卷。按「卷 → 章 → 场景」组织你的作品结构。</p>}
         </div>
+        {v05Capabilities && <OwnerAttachments
+          projectId={projectId}
+          root={root}
+          ownerType="novel"
+          ownerId={outline.id}
+          title="小说附件"
+          capabilities={v05Capabilities}
+          readOnly={readOnly || !!outline.archivedAt}
+          pro={pro}
+          refreshToken={attachmentsRefreshToken}
+        />}
       </section>
 
       <section className="v03-card manuscript-editor" aria-label="场景写作台">

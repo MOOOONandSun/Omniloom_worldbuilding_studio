@@ -10,6 +10,8 @@ import type { TimeSelection } from '../time/view'
 import type { EntitySummary, ProjectOverview, WorldCalendar } from '../../shared/projects'
 import { formatErrorMessage, request, RequestError } from '../api'
 import type { Run } from '../main'
+import { OwnerAttachments } from '../v05/attachments'
+import type { V05Capabilities } from '../v05/types'
 
 export interface DocumentDraft {
   base?: DocumentDetail
@@ -39,8 +41,11 @@ interface Props {
   active: boolean
   pro: boolean
   readOnly?: boolean
+  projectId: string
   root: string
   branchRoot?: string
+  v05Capabilities?: V05Capabilities
+  attachmentsRefreshToken?: number
   entities: EntitySummary[]
   overview: ProjectOverview
   calendar: WorldCalendar
@@ -55,7 +60,7 @@ interface Props {
 }
 
 export function DocumentsView({
-  active, pro, readOnly, root, branchRoot, entities, overview, calendar, timeSelection, onTimeSelection, draft, setDraft, openEntity, run, navigation, onActiveDocChange,
+  active, pro, readOnly, projectId, root, branchRoot, v05Capabilities, attachmentsRefreshToken, entities, overview, calendar, timeSelection, onTimeSelection, draft, setDraft, openEntity, run, navigation, onActiveDocChange,
 }: Props) {
   const url = root + '/documents'
   const refRoot = branchRoot ?? root
@@ -361,6 +366,17 @@ export function DocumentsView({
             })}>删除文档</button>}
         </div>
       </form>
+      {draft.base && active && v05Capabilities && <OwnerAttachments
+        projectId={projectId}
+        root={root}
+        ownerType="document"
+        ownerId={draft.base.id}
+        title="文档附件"
+        capabilities={v05Capabilities}
+        readOnly={docReadOnly}
+        pro={pro}
+        refreshToken={attachmentsRefreshToken}
+      />}
     </>}
     <ConfirmDialog request={confirmReq} onClose={() => setConfirmReq(undefined)} />
   </section>

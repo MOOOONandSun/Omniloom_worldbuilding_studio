@@ -36,6 +36,9 @@ import { fieldLabel, isV03Section, v03Sections } from './v03/types'
 import type { V03Capabilities, V03Section, WorldlineBranch } from './v03/types'
 import { SimulationView } from './v04/simulation'
 import type { V04Capabilities } from './v04/types'
+import { probeV05Capabilities } from './v05/api'
+import { AttachmentsLibraryView, OwnerAttachments, SlotImageControl } from './v05/attachments'
+import type { V05Capabilities } from './v05/types'
 
 export interface WorkspaceNavigation {
   hasUnsaved: () => boolean
@@ -47,12 +50,13 @@ export interface WorkspaceNavigation {
 const empty = { kind: 'type' as 'type' | 'component', name: '' }
 const field: Omit<DefineField, 'owner'> = { key: '', valueKind: 'text', cardinality: 'single', temporalMode: 'static' }
 
-function NavIcon({ name }: { name: 'schema' | 'documents' | 'events' | 'calendar' | HistorySection | V03Section | 'simulation' }) {
+function NavIcon({ name }: { name: 'schema' | 'documents' | 'events' | 'calendar' | 'attachments' | HistorySection | V03Section | 'simulation' }) {
   const paths: Record<typeof name, string> = {
     schema: 'M4 6h16M4 12h10M4 18h14M18 11v6M15 14h6',
     documents: 'M6 3h9l4 4v14H6ZM15 3v4h4M9 11h6M9 15h6',
     events: 'M12 3l2.6 5.4L20 9.2l-4 3.9.9 5.5L12 16l-4.9 2.6.9-5.5-4-3.9 5.4-.8Z',
     calendar: 'M4 7h16v13H4ZM8 3v4M16 3v4M4 11h16M9 15h2M13 15h2',
+    attachments: 'M21 11.5l-8.4 8.4a5 5 0 0 1-7.1-7.1l9.2-9.2a3.3 3.3 0 0 1 4.7 4.7l-9.2 9.2a1.7 1.7 0 0 1-2.4-2.4l8.4-8.4',
     timeline: 'M6 4v16M6 8h12M6 14h9M6 20h14',
     graph: 'M6 12a2.5 2.5 0 1 0 0 .1ZM18 6a2.5 2.5 0 1 0 0 .1ZM18 18a2.5 2.5 0 1 0 0 .1ZM8.3 10.9l7.4-3.8M8.3 13.1l7.4 3.8',
     checks: 'M12 3l8 4v5c0 4.8-3.4 8-8 9-4.6-1-8-4.2-8-9V7ZM9 12l2 2 4-4',
@@ -119,6 +123,9 @@ export function Workspace({
   const [capabilities, setCapabilities] = useState<V03Capabilities>()
   const [v04Capabilities, setV04Capabilities] = useState<V04Capabilities>()
   const [v04Ready, setV04Ready] = useState(publicMode)
+  const [v05Capabilities, setV05Capabilities] = useState<V05Capabilities>()
+  const [v05Ready, setV05Ready] = useState(publicMode)
+  const [attachmentsVersion, setAttachmentsVersion] = useState(0)
   const [branches, setBranches] = useState<WorldlineBranch[]>([fallbackMainBranch])
   const branchKey = 'branch.' + project.id
   const [selectedBranchId, setSelectedBranchId] = useState<string>(() => remember(branchKey) ?? project.mainBranchId)
@@ -134,16 +141,21 @@ export function Workspace({
   useEffect(() => {
     let active = true
     setV04Ready(publicMode)
+    setV05Ready(publicMode)
+    setV05Capabilities(undefined)
     void Promise.all([
       request<V03Capabilities>(root + '/v03/capabilities').catch(() => undefined),
       request<WorldlineBranch[]>(root + '/v03/branches').catch(() => undefined),
       publicMode ? Promise.resolve(undefined) : request<V04Capabilities>(root + '/v04/capabilities').catch(() => undefined),
-    ]).then(([caps, list, caps04]) => {
+      publicMode ? Promise.resolve(undefined) : probeV05Capabilities(root),
+    ]).then(([caps, list, caps04, caps05]) => {
       if (!active) return
       if (caps) setCapabilities(caps)
       if (list && list.length) setBranches(list)
       if (caps04 && caps04.api === 'omniloom-v0.4-backend') setV04Capabilities(caps04)
+      if (caps05) setV05Capabilities(caps05)
       setV04Ready(true)
+      setV05Ready(true)
     })
     return () => { active = false }
   }, [root, publicMode])
@@ -276,6 +288,7 @@ export function Workspace({
     if (nextPage === 'about') onRouteChange({ section: 'about' }, replace)
     else if (nextPage === 'schema') onRouteChange({ section: 'schema' }, replace)
     else if (nextPage === 'calendar') onRouteChange({ section: 'calendar' }, replace)
+    else if (nextPage === 'attachments') onRouteChange({ section: 'attachments' }, replace)
     else if (isHistorySection(nextPage)) onRouteChange({ section: nextPage }, replace)
     else if (isV03Section(nextPage)) {
       const id = nextPage === 'maps' ? v03Focus.mapId : nextPage === 'novels' ? v03Focus.novelId : nextPage === 'story-threads' ? v03Focus.threadId : undefined
@@ -440,6 +453,7 @@ export function Workspace({
     if (route.section === 'about') { performGo('about', replace, replace); return }
     if (route.section === 'schema') { performGo('schema', replace, replace); return }
     if (route.section === 'calendar') { performGo('calendar', replace, replace); return }
+    if (route.section === 'attachments') { performGo('attachments', replace, replace); return }
     if (isHistorySection(route.section)) { performGo(route.section, replace, replace); return }
     if (isV03Section(route.section)) {
       if (route.section === 'maps' && route.id) setV03Focus(prev => ({ ...prev, mapId: route.id }))
@@ -686,6 +700,9 @@ export function Workspace({
       { id: 'view:novels', group: '多维世界', label: '小说工坊', keywords: 'novel chapter scene', action: () => go('novels') },
       { id: 'view:story-threads', group: '多维世界', label: '创作线（故事线/伏笔/成长弧）', keywords: 'storyline foreshadowing arc', action: () => go('story-threads') },
     ]
+    if (!publicMode && v05Capabilities) {
+      items.push({ id: 'view:attachments', group: '工作台视图', label: '附件与媒体库（头像/封面/文件/回收站）', keywords: 'attachment image avatar cover pdf txt', action: () => go('attachments') })
+    }
     if (!publicMode && v04Capabilities) {
       items.push({ id: 'view:simulation', group: '多维世界', label: '推演沙盒（规则与数值实验）', keywords: 'simulation sandbox formula rules', action: () => go('simulation') })
     }
@@ -715,7 +732,7 @@ export function Workspace({
       } },
     )
     return items
-  }, [entities, types, pro, theme, worldDeleted, publicMode, v04Capabilities])
+  }, [entities, types, pro, theme, worldDeleted, publicMode, v04Capabilities, v05Capabilities])
 
   const title = d && !d.base.id ? '创建' + (d.category || '自定义类别') : d && distinguish(entities, d.base.id)
 
@@ -747,6 +764,9 @@ export function Workspace({
       <button type="button" aria-current={page === 'calendar' ? 'true' : undefined} onClick={() => go('calendar')}>
         <NavIcon name="calendar" />时间与历法{calendarDirty ? ' · 编辑中' : ''}
       </button>
+      {!publicMode && v05Capabilities && <button type="button" aria-current={page === 'attachments' ? 'true' : undefined} onClick={() => go('attachments')}>
+        <NavIcon name="attachments" />附件与媒体
+      </button>}
       <div className="nav-group-label">动态历史</div>
       {(Object.entries(historySections) as [HistorySection, string][]).map(([section, label]) =>
         <button type="button" key={section} aria-current={page === section ? 'true' : undefined} onClick={() => go(section)}>
@@ -782,7 +802,7 @@ export function Workspace({
     </nav>
     <main>
       <div className="hero"><small>{pro ? `${project.name} / ${activeBranch.name} · ${activeCalendar.name}` : page === 'about' ? '创作空间' : project.name}</small>
-        <h1 tabIndex={-1}>{page === 'about' ? project.name : page === 'schema' ? (pro ? '类型与字段' : '专业设置') : page === 'calendar' ? '时间与历法' : page === 'documents' ? '自由文档' : page === 'events' ? '事件' : page === 'simulation' ? '推演沙盒' : isHistorySection(page) ? historySections[page] : isV03Section(page) ? v03Sections[page] : title}</h1>
+        <h1 tabIndex={-1}>{page === 'about' ? project.name : page === 'schema' ? (pro ? '类型与字段' : '专业设置') : page === 'calendar' ? '时间与历法' : page === 'attachments' ? '附件与媒体' : page === 'documents' ? '自由文档' : page === 'events' ? '事件' : page === 'simulation' ? '推演沙盒' : isHistorySection(page) ? historySections[page] : isV03Section(page) ? v03Sections[page] : title}</h1>
         {(d || (current && page !== 'documents')) && <div className="hero-meta wrap">
           {d && !worldDeleted && <button type="button" className="quiet" onClick={() => go('about')}>＋ 创建其他类别</button>}
           {current && page !== 'documents' && <em className="unsaved-badge">编辑中 · 尚未保存</em>}
@@ -800,13 +820,15 @@ export function Workspace({
         <button type="button" className="primary" onClick={restoreWorld}>恢复世界观</button>
       </div>}
       <div className="content">
-        <DocumentsView active={page === 'documents'} pro={pro} readOnly={worldDeleted} root={root} branchRoot={activeBranchRoot} entities={entities}
+        <DocumentsView active={page === 'documents'} pro={pro} readOnly={worldDeleted} projectId={project.id} root={root} branchRoot={activeBranchRoot} entities={entities}
           overview={p} calendar={activeCalendar} timeSelection={timeSelection} onTimeSelection={chooseHistoryTime}
+          v05Capabilities={publicMode ? undefined : v05Capabilities} attachmentsRefreshToken={attachmentsVersion}
           draft={documentDraft} setDraft={setDocumentDraft} openEntity={id => open(id)} run={routeSafeRun}
           navigation={docsNav} onActiveDocChange={id => { if (pageRef.current === 'documents') onRouteChange({ section: 'docs', id }) }} />
-        <EventsView key={activeBranch.id} active={page === 'events'} pro={pro} readOnly={worldDeleted} root={root} branchRoot={activeBranchRoot}
+        <EventsView key={activeBranch.id} active={page === 'events'} pro={pro} readOnly={worldDeleted} projectId={project.id} root={root} branchRoot={activeBranchRoot}
           calendar={activeCalendar} calendars={calendars} onSelectCalendar={selectCalendar}
           onOpenCalendarPanel={() => go('calendar')} entities={entities} overview={p} onOpenTimeline={() => go('timeline')}
+          v05Capabilities={publicMode ? undefined : v05Capabilities} attachmentsRefreshToken={attachmentsVersion}
           draft={eventDraft} setDraft={setEventDraft} openEntity={id => open(id)} run={routeSafeRun}
           navigation={eventsNav} onActiveEventChange={id => { if (pageRef.current === 'events') onRouteChange({ section: 'events', id }) }}
           onSaved={() => setEventsVersion(v => v + 1)} onOverviewRefresh={refreshOverview} />
@@ -873,6 +895,7 @@ export function Workspace({
           run={run}
         />}
         {page === 'novels' && <NovelsView
+          projectId={project.id}
           root={root}
           branches={branches}
           activeBranchId={activeBranch.id}
@@ -880,6 +903,8 @@ export function Workspace({
           calendar={activeCalendar}
           timeSelection={timeSelection}
           onTimeSelection={chooseHistoryTime}
+          v05Capabilities={publicMode ? undefined : v05Capabilities}
+          attachmentsRefreshToken={attachmentsVersion}
           pro={pro}
           readOnly={worldDeleted}
           initialNovelId={v03Focus.novelId}
@@ -933,7 +958,42 @@ export function Workspace({
           onWorldMutated={() => setEventsVersion(v => v + 1)}
           run={run}
         />}
+        {page === 'attachments' && <AttachmentsLibraryView
+          projectId={project.id}
+          root={root}
+          overview={p}
+          capabilities={v05Capabilities}
+          capabilitiesReady={v05Ready}
+          publicMode={publicMode}
+          readOnly={worldDeleted}
+          pro={pro}
+          onOpenWorld={() => go('about')}
+          onOpenEntity={open}
+          onOpenDocument={docId => {
+            go('documents', false, false, () => { docsNav.current?.open(docId) })
+          }}
+          onOpenEvent={evId => openEventById(evId)}
+          onOpenNovel={novelId => {
+            setV03Focus(prev => ({ ...prev, novelId, sceneId: undefined }))
+            go('novels')
+          }}
+          onChanged={() => setAttachmentsVersion(v => v + 1)}
+        />}
         {page === 'about' && <>
+          {!publicMode && v05Capabilities && <SlotImageControl
+            projectId={project.id}
+            root={root}
+            ownerType="world"
+            role="cover"
+            label="世界观封面"
+            monogram={project.name}
+            capabilities={v05Capabilities}
+            readOnly={worldDeleted}
+            pro={pro}
+            variant="world-cover"
+            refreshToken={attachmentsVersion}
+            onChanged={() => setAttachmentsVersion(v => v + 1)}
+          />}
           <div className="world-pulse" aria-label="世界统计">
             <span className="pulse-pill">资料 <strong>{activeEntityCount}</strong></span>
             <span className="pulse-pill">类别 <strong>{types.length}</strong></span>
@@ -950,6 +1010,7 @@ export function Workspace({
             <button type="button" onClick={() => go('knowledge')}><NavIcon name="knowledge" /><b>角色认知</b></button>
             <button type="button" onClick={() => go('novels')}><NavIcon name="novels" /><b>小说工坊</b></button>
             <button type="button" onClick={() => go('story-threads')}><NavIcon name="story-threads" /><b>创作线</b></button>
+            {!publicMode && v05Capabilities && <button type="button" onClick={() => go('attachments')}><NavIcon name="attachments" /><b>附件与媒体</b></button>}
             {!publicMode && v04Capabilities && <button type="button" onClick={() => go('simulation')}><NavIcon name="simulation" /><b>推演沙盒</b></button>}
             <button type="button" onClick={() => go('timeline')}><NavIcon name="timeline" /><b>历史时间线</b></button>
             <button type="button" onClick={() => go('graph')}><NavIcon name="graph" /><b>知识图谱</b></button>
@@ -971,6 +1032,17 @@ export function Workspace({
               })}>放弃修改</button>}
             </div>}
           </details>
+          {!publicMode && v05Capabilities && <OwnerAttachments
+            projectId={project.id}
+            root={root}
+            ownerType="world"
+            title="世界观附件"
+            capabilities={v05Capabilities}
+            readOnly={worldDeleted}
+            pro={pro}
+            refreshToken={attachmentsVersion}
+            onChanged={() => setAttachmentsVersion(v => v + 1)}
+          />}
         </>}
         {page === 'schema' && !pro && <p>类别设置已保留。切换到专业模式继续编辑，或选择「新建资料」。</p>}
         {page === 'schema' && pro && <>
@@ -1020,6 +1092,21 @@ export function Workspace({
         {d && <form className="entity-edit" onSubmit={e => { e.preventDefault(); save() }}>
           {d.base.id && <h2 id="entity-edit" tabIndex={-1}>{pro ? <>实体资料 <Help title="实体">每个角色、国家或城市都可以单独保存为一份资料，这就是一个实体。</Help></> : '基本资料'}</h2>}
           {d.base.archivedAt && <p className="warning">资料已移入回收站。恢复后可以继续编辑。</p>}
+          {d.base.id && !publicMode && v05Capabilities && <SlotImageControl
+            projectId={project.id}
+            root={root}
+            ownerType="entity"
+            ownerId={d.base.id}
+            role="avatar"
+            label="资料头像"
+            monogram={d.label || d.base.label}
+            capabilities={v05Capabilities}
+            readOnly={worldDeleted || !!d.base.archivedAt}
+            pro={pro}
+            variant="entity-avatar"
+            refreshToken={attachmentsVersion}
+            onChanged={() => setAttachmentsVersion(v => v + 1)}
+          />}
           <fieldset disabled={!!d.base.archivedAt || worldDeleted}>
             <EntityForm p={p} d={d} pro={pro} openTime={id => timeNav.current?.openField(id)}
               set={next => setRecords({ ...records, [page]: next })} />
@@ -1053,6 +1140,18 @@ export function Workspace({
             else delete updated[page]
             return updated
           })} openEntity={id => open(id)} run={run} />}
+        {d?.base.id && !publicMode && v05Capabilities && <OwnerAttachments
+          projectId={project.id}
+          root={root}
+          ownerType="entity"
+          ownerId={d.base.id}
+          title="资料附件"
+          capabilities={v05Capabilities}
+          readOnly={worldDeleted || !!d.base.archivedAt}
+          pro={pro}
+          refreshToken={attachmentsVersion}
+          onChanged={() => setAttachmentsVersion(v => v + 1)}
+        />}
         {d?.base.id && <RelatedEvents root={activeBranchRoot} entityId={d.base.id} calendar={activeCalendar} pro={pro}
           refreshKey={eventsVersion} onOpenEvent={openEventById} onGoEvents={() => go('events')} />}
       </div>
@@ -1064,7 +1163,7 @@ export function Workspace({
           <small>世界 ID　{project.id}</small>
           {d?.base.id && <small>实体 ID　{d.base.id}</small>}
           <small>世界线　{activeBranch.name}（{activeBranch.id.slice(0, 8)}）</small>
-          {capabilities && <small>数据架构　v{v04Capabilities?.schemaVersion ?? capabilities.schemaVersion}</small>}
+          {(v05Capabilities || v04Capabilities || capabilities) && <small>数据架构　v{v05Capabilities?.schemaVersion ?? v04Capabilities?.schemaVersion ?? capabilities?.schemaVersion}</small>}
         </details>
         {pro && d && <p>已保存静态事实 {d.base.staticFacts.length} 条</p>}
         <h3>主类型</h3>{types.map(t => <p key={t.id}>{t.name}　{p.fields.filter(x => x.owner.id === t.id).length} 个字段</p>)}
