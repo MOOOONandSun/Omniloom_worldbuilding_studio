@@ -33,6 +33,10 @@ export function registerBackups(api: FastifyInstance) {
     const browser = request.headers['sec-fetch-site'] !== undefined ||
       request.headers['sec-fetch-mode'] !== undefined || request.headers['user-agent']?.startsWith('Mozilla/')
     if (pending.get(request) !== generation || ((browser || supplied !== undefined) && supplied !== generation)) {
+      if (path === '/api/projects/import' && request.method === 'POST' && !request.server.publicMode) {
+        if (Number(request.headers['content-length']) > limits.maxBytes) throw new TransferLimitError()
+        await receiveFile((request.body as { stream: Readable }).stream)
+      }
       return reply.code(409).send({ code: 'RESTORED', message: '服务已重启或整库已恢复，请保留输入并刷新页面后再保存' })
     }
   })
@@ -60,7 +64,6 @@ export function registerBackups(api: FastifyInstance) {
         return reply.code(403).send({ code: 'PUBLIC_MODE_DISABLED', message: '公网内测仅开放导出，请在本机版导入' })
       }
       if (Number(request.headers['content-length']) > limits.maxBytes) {
-        request.body.stream.resume()
         throw new TransferLimitError()
       }
       const work = temporaryTransfer()

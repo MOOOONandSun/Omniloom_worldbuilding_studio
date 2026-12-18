@@ -3,12 +3,13 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import type { DatabaseSync } from 'node:sqlite'
 import type { Readable } from 'node:stream'
+import { parseDynamicReferences } from '../../shared/history.js'
 import { ProjectRequestError } from '../projects/store.js'
 import { transaction } from '../storage/migrations.js'
 import { currentSchemaVersion, projectTables } from './store.js'
 
-export const limits = { maxBytes: 128 * 1024 * 1024, maxRows: 200_000 } as const
-export const limitMessage = '单世界 JSON 最多 128 MiB、200000 行。请改用整库备份，或缩减项目后再导出。'
+export const limits = { maxBytes: 128 * 1024 * 1024, maxRows: 200_000, maxDiagnosticRows: 200_000 } as const
+export const limitMessage = '单世界 JSON 最多 128 MiB、200000 行业务记录及 200000 行诊断来源。请改用整库备份，或缩减项目后再导出。'
 export class TransferLimitError extends Error {
   constructor() { super(limitMessage) }
 }
@@ -33,21 +34,27 @@ function writeAll(fd: number, bytes: Uint8Array) {
   }
 }
 
-export async function receiveFile(stream: Readable, path: string) {
-  const fd = openSync(path, 'wx', 0o600)
+export async function receiveFile(stream: Readable, path?: string) {
+  const fd = path === undefined ? undefined : openSync(path, 'wx', 0o600)
   let size = 0
   try {
     for await (const bytes of stream.iterator({ destroyOnReturn: false })) {
       size += bytes.length
-      if (size > limits.maxBytes) {
-        stream.resume()
-        throw new TransferLimitError()
-      }
-      writeAll(fd, bytes)
+      if (size > limits.maxBytes) throw new TransferLimitError()
+      if (fd !== undefined) writeAll(fd, bytes)
     }
   } finally {
-    closeSync(fd)
+    if (fd !== undefined) closeSync(fd)
   }
+}
+
+export function referenceCheck(db: DatabaseSync, worldId: string) {
+  // Components may have been detached after a marker was written, even before its first fact.
+  const valid = db.prepare(`SELECT 1 FROM entities e
+    LEFT JOIN field_definitions d ON d.world_id=e.world_id AND d.id=?
+    WHERE e.world_id=? AND e.id=? AND (? IS NULL OR d.component_id IS NOT NULL OR d.type_id=e.type_id OR
+      EXISTS (SELECT 1 FROM facts f WHERE f.world_id=e.world_id AND f.entity_id=e.id AND f.field_id=d.id))`)
+  return (entity: string, field?: string | null) => !!valid.get(field ?? null, worldId, entity, field ?? null)
 }
 
 export function measureProject(db: DatabaseSync, id: string, fd?: number) {
@@ -59,6 +66,9 @@ export function measureProject(db: DatabaseSync, id: string, fd?: number) {
       exportedAt: new Date().toISOString(), projectId: id }
     let bytes = 0
     let rows = 0
+    let diagnosticRows = 0
+    const withinLimits = () => bytes <= limits.maxBytes && rows <= limits.maxRows && diagnosticRows <= limits.maxDiagnosticRows
+    const validReference = referenceCheck(db, id)
     let pending = ''
     const encoder = new TextEncoder()
     function flush() {
@@ -66,7 +76,7 @@ export function measureProject(db: DatabaseSync, id: string, fd?: number) {
       bytes += chunk.length
       pending = ''
       if (fd === undefined) return
-      if (bytes > limits.maxBytes || rows > limits.maxRows) throw new TransferLimitError()
+      if (!withinLimits()) throw new TransferLimitError()
       writeAll(fd, chunk)
     }
     function emit(text: string) {
@@ -79,7 +89,16 @@ export function measureProject(db: DatabaseSync, id: string, fd?: number) {
       const key = table === 'worlds' ? 'id' : 'world_id'
       let first = true
       for (const row of db.prepare(`SELECT * FROM ${table} WHERE ${key} = ?`).iterate(id)) {
-        rows++
+        if (table === 'diagnostic_origins') diagnosticRows++
+        else rows++
+        if (typeof row.body === 'string') {
+          for (const marker of parseDynamicReferences(row.body)) {
+            if (!validReference(marker.entityId, marker.fieldId)) {
+              throw new ProjectRequestError(422, 'INVALID_PROJECT_REFERENCE',
+                `正文「${row.title ?? row.id}」中的引用 ${marker.raw} 无效，请修正引用后再导出，或使用整库备份。`)
+            }
+          }
+        }
         emit((first ? '' : ',') + JSON.stringify(row))
         first = false
       }
@@ -87,7 +106,7 @@ export function measureProject(db: DatabaseSync, id: string, fd?: number) {
     }
     emit('}}')
     if (pending) flush()
-    return { ...header, bytes, rows, limits, canReimport: bytes <= limits.maxBytes && rows <= limits.maxRows }
+    return { ...header, bytes, rows, diagnosticRows, limits, canReimport: withinLimits() }
   })
 }
 
@@ -200,6 +219,7 @@ export class ProjectFile {
   header() {
     const header: Record<string, unknown> = Object.create(null)
     let count = 0
+    let diagnosticRows = 0
     if (this.peek() === 0xef) {
       if (this.buffer[1] !== 0xbb || this.buffer[2] !== 0xbf || this.end < 3) throw SyntaxError('UTF-8 文件头无效')
       this.offset = 3
@@ -214,7 +234,9 @@ export class ProjectFile {
             let first = true
             do {
               if (!first) this.take(',')
-              if (++count > limits.maxRows) throw new TransferLimitError()
+              if (table === 'diagnostic_origins') diagnosticRows++
+              else count++
+              if (count > limits.maxRows || diagnosticRows > limits.maxDiagnosticRows) throw new TransferLimitError()
               this.skipRow()
               first = false
             } while (this.whitespace() === 44)

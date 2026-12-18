@@ -1,6 +1,6 @@
 import { closeSync, openSync } from 'node:fs'
 import { join } from 'node:path'
-import { ProjectFile, TransferLimitError } from './project-file.js'
+import { ProjectFile, referenceCheck, TransferLimitError } from './project-file.js'
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite'
 import { z } from 'zod'
@@ -124,6 +124,7 @@ function remapData(db: DatabaseSync, original: string): { projectId: string; dat
     return id
   }
   const projectId = replace('worlds', original)!
+  const validReference = referenceCheck(db, original)
   const data: Data = new Map()
   for (const table of tables) {
     const refs = db.prepare('PRAGMA main.foreign_key_list(' + quote(table) + ')').all()
@@ -147,10 +148,7 @@ function remapData(db: DatabaseSync, original: string): { projectId: string; dat
             const entity = replace('entities', marker.entityId)
             const field = marker.fieldId ? '/' + replace('field_definitions', marker.fieldId) : ''
             const fixed = marker.fixedTick ? '@' + marker.tick : ''
-            if (marker.fieldId && !db.prepare(`SELECT 1 FROM field_definitions d JOIN entities e ON e.world_id = d.world_id AND e.id = ?
-              WHERE d.id = ? AND (e.type_id = d.type_id OR
-                EXISTS (SELECT 1 FROM entity_components b WHERE b.world_id=e.world_id AND b.entity_id=e.id AND b.component_id=d.component_id) OR
-                EXISTS (SELECT 1 FROM facts f WHERE f.world_id=e.world_id AND f.entity_id=e.id AND f.field_id=d.id))`).get(marker.entityId, marker.fieldId)) {
+            if (!validReference(marker.entityId, marker.fieldId)) {
               reject('正文动态引用的属性不属于引用的资料')
             }
             parts.push(body.slice(offset, marker.at), '[[资料:' + entity + field + fixed + ']]')
@@ -164,7 +162,10 @@ function remapData(db: DatabaseSync, original: string): { projectId: string; dat
     data.set(table, mappedRows(table))
   }
   function* aliases(): Generator<Row> {
+    const hasExceptions = db.prepare('SELECT 1 FROM consistency_exceptions LIMIT 1').get()
     for (const [kind, table] of Object.entries(diagnosticTable)) {
+      // Imported batches always need their origin for effect replay detection.
+      if (kind !== 'batch' && !hasExceptions) continue
       const records = db.prepare(`SELECT t.id, coalesce(o.origin_id, t.id) AS origin
         FROM ${table} t LEFT JOIN diagnostic_origins o
           ON o.world_id=t.world_id AND o.kind=? AND o.record_id=t.id`)
