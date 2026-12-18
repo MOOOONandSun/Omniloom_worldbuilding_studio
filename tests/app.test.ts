@@ -151,7 +151,7 @@ describe('本地服务', () => {
     ])
   })
 
-  it('公网测试模式支持邀请码登录、限流、独立空间隔离、禁整库备份并允许单世界导出', async () => {
+  it('公网测试模式支持邀请码登录、限流、独立空间隔离及全功能开放（含备份恢复代次隔离）', async () => {
     const spacesDir = mkdtempSync(join(tmpdir(), 'omniloom-public-spaces-'))
     const tunnelHost = 'demo-room.trycloudflare.com'
     const tunnelOrigin = `https://${tunnelHost}`
@@ -225,7 +225,7 @@ describe('本地服务', () => {
       const sessionA = await publicApp.inject({ url: '/api/session', headers: { host: tunnelHost, cookie: cookieA } })
       expect(sessionA.json()).toEqual({ publicMode: true, authenticated: true, spaceLabel: '朋友甲' })
 
-      // 朋友甲创建世界观，可单世界导出，但整库备份与恢复均被 403 禁用
+      // 朋友甲创建世界观，完整开放 V0.4 推演、V0.5 附件、单世界导入导出及本空间整库备份恢复
       const createdA = await publicApp.inject({
         method: 'POST', url: '/api/projects',
         headers: { ...writeHeaders, cookie: cookieA, [databaseGenerationHeader]: generation },
@@ -241,17 +241,31 @@ describe('本地服务', () => {
 
       const simUrl = '/api/projects/' + projectA.id + '/v04/capabilities'
       expect((await publicApp.inject({ url: simUrl, headers: { host: tunnelHost } })).statusCode).toBe(401)
-      const blockedSimulation = await publicApp.inject({ url: simUrl, headers: { host: tunnelHost, cookie: cookieA } })
-      expect(blockedSimulation.statusCode).toBe(403)
-      expect(blockedSimulation.json().code).toBe('PUBLIC_MODE_DISABLED')
+      const simCaps = await publicApp.inject({ url: simUrl, headers: { host: tunnelHost, cookie: cookieA } })
+      expect(simCaps.statusCode, simCaps.body).toBe(200)
+      expect(simCaps.json().api).toBe('omniloom-v0.4-backend')
 
       for (const endpoint of ['capabilities', 'attachments']) {
         const url = '/api/projects/' + projectA.id + '/v05/' + endpoint
         expect((await publicApp.inject({ url, headers: { host: tunnelHost } })).statusCode).toBe(401)
-        const denied = await publicApp.inject({ url, headers: { host: tunnelHost, cookie: cookieA } })
-        expect(denied.statusCode).toBe(403)
-        expect(denied.json().code).toBe('PUBLIC_MODE_DISABLED')
+        const allowed = await publicApp.inject({ url, headers: { host: tunnelHost, cookie: cookieA } })
+        expect(allowed.statusCode, allowed.body).toBe(200)
       }
+
+      // 朋友甲上传本空间附件并导出/重导入含附件的单世界 JSON
+      const uploadedA = await publicApp.inject({
+        method: 'POST', url: `/api/projects/${projectA.id}/v05/attachments`,
+        headers: { ...writeHeaders, cookie: cookieA, [databaseGenerationHeader]: generation },
+        payload: {
+          ownerType: 'world',
+          role: 'attachment',
+          filename: 'note.txt',
+          mime: 'text/plain',
+          contentBase64: Buffer.from('公网测试空间附件', 'utf8').toString('base64'),
+          description: '独立空间测试',
+        },
+      })
+      expect(uploadedA.statusCode, uploadedA.body).toBe(201)
 
       const exportedA = await publicApp.inject({
         url: `/api/projects/${projectA.id}/export`,
@@ -260,22 +274,37 @@ describe('本地服务', () => {
       expect(exportedA.statusCode, exportedA.body).toBe(200)
       expect(exportedA.json()).toMatchObject({ format: 'project-json', version: 7, schemaVersion: 9, projectId: projectA.id })
 
-      for (const blockedBackup of [
-        { method: 'GET' as const, url: '/api/backups' },
-        { method: 'POST' as const, url: '/api/backups', payload: {} },
-        { method: 'GET' as const, url: '/api/backups/00000000-0000-4000-8000-000000000000/preview' },
-      ]) {
-        const res = await publicApp.inject({
-          ...blockedBackup,
-          headers: blockedBackup.method === 'POST'
-            ? { ...writeHeaders, cookie: cookieA, [databaseGenerationHeader]: generation }
-            : { host: tunnelHost, cookie: cookieA },
-        })
-        expect(res.statusCode, res.body).toBe(403)
-        expect(res.json().code).toBe('PUBLIC_MODE_DISABLED')
-      }
+      const importedA = await publicApp.inject({
+        method: 'POST', url: '/api/projects/import',
+        headers: {
+          ...baseHeaders,
+          [projectWriteHeader]: '1',
+          'sec-fetch-site': 'same-origin',
+          'content-type': 'application/octet-stream',
+          cookie: cookieA,
+          [databaseGenerationHeader]: generation,
+        },
+        payload: exportedA.rawPayload,
+      })
+      expect(importedA.statusCode, importedA.body).toBe(201)
+      expect(importedA.json().counts.attachments).toBe(1)
 
-      // 朋友乙登录（无昵称邀请码不泄露明文邀请码）且与朋友甲完全隔离
+      // 未登录调用备份接口仍返回 401；朋友甲可在自己的独立空间创建、预览并恢复整库备份
+      expect((await publicApp.inject({ url: '/api/backups', headers: { host: tunnelHost } })).statusCode).toBe(401)
+      const createdBackupA = await publicApp.inject({
+        method: 'POST', url: '/api/backups',
+        headers: { ...writeHeaders, cookie: cookieA, [databaseGenerationHeader]: generation },
+        payload: {},
+      })
+      expect(createdBackupA.statusCode, createdBackupA.body).toBe(201)
+      const backupA = createdBackupA.json<{ id: string }>()
+      const previewA = await publicApp.inject({
+        url: `/api/backups/${backupA.id}/preview`,
+        headers: { host: tunnelHost, cookie: cookieA },
+      })
+      expect(previewA.statusCode, previewA.body).toBe(200)
+
+      // 朋友乙登录（无昵称邀请码不泄露明文邀请码）且与朋友甲完全隔离（含备份与恢复代次）
       const loginB = await publicApp.inject({
         method: 'POST', url: '/api/session/login',
         headers: { ...writeHeaders, 'x-forwarded-for': '203.0.113.30' },
@@ -284,16 +313,48 @@ describe('本地服务', () => {
       expect(loginB.statusCode).toBe(200)
       expect(loginB.json().spaceLabel).not.toContain('invite-beta-02')
       const cookieB = String(loginB.headers['set-cookie']).split(';')[0]!
+      const generationB = String(loginB.headers[databaseGenerationHeader])
       expect((await publicApp.inject({ url: '/api/projects/' + projectA.id + '/graph?tick=0',
         headers: { host: tunnelHost, cookie: cookieB } })).statusCode).toBe(404)
 
       expect((await publicApp.inject({ url: '/api/projects', headers: { host: tunnelHost, cookie: cookieB } })).json()).toEqual([])
+      expect((await publicApp.inject({ url: '/api/backups', headers: { host: tunnelHost, cookie: cookieB } })).json().entries).toEqual([])
+      const crossPreview = await publicApp.inject({
+        url: `/api/backups/${backupA.id}/preview`,
+        headers: { host: tunnelHost, cookie: cookieB },
+      })
+      expect(crossPreview.statusCode).toBe(422)
+      expect(crossPreview.json().code).toBe('INVALID_BACKUP')
       expect((await publicApp.inject({
         url: `/api/projects/${projectA.id}/export`,
         headers: { host: tunnelHost, cookie: cookieB },
       })).statusCode).toBe(404)
 
-      const files = readdirSync(spacesDir).sort()
+      // 朋友甲恢复整库只递增甲的代次，不影响朋友乙的正常写入
+      const restoredA = await publicApp.inject({
+        method: 'POST', url: `/api/backups/${backupA.id}/restore`,
+        headers: { ...writeHeaders, cookie: cookieA, [databaseGenerationHeader]: generation },
+        payload: { confirm: '恢复整库', token: previewA.json().token },
+      })
+      expect(restoredA.statusCode, restoredA.body).toBe(200)
+      expect(String(restoredA.headers[databaseGenerationHeader])).not.toBe(generation)
+
+      const staleA = await publicApp.inject({
+        method: 'POST', url: '/api/projects',
+        headers: { ...writeHeaders, cookie: cookieA, [databaseGenerationHeader]: generation },
+        payload: { name: '旧代次拒写' },
+      })
+      expect(staleA.statusCode).toBe(409)
+      expect(staleA.json().code).toBe('RESTORED')
+
+      const createdB = await publicApp.inject({
+        method: 'POST', url: '/api/projects',
+        headers: { ...writeHeaders, cookie: cookieB, [databaseGenerationHeader]: generationB },
+        payload: { name: '乙的世界' },
+      })
+      expect(createdB.statusCode, createdB.body).toBe(201)
+
+      const files = readdirSync(spacesDir).filter(name => name.endsWith('.sqlite')).sort()
       expect(files).toEqual([
         `space-${deriveSpaceId('invite-alpha-01')}.sqlite`,
         `space-${deriveSpaceId('invite-beta-02')}.sqlite`,

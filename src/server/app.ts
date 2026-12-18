@@ -116,6 +116,7 @@ export function createApp(options: CreateAppOptions = {}) {
         if (!result.ok) {
           return reply.code(result.status).send({ code: result.code, message: result.message })
         }
+        request.publicSpace = result.session
         reply.header('Set-Cookie', publicSpaces.createSessionCookie(result.session, request.headers))
         return { publicMode: true, authenticated: true, spaceLabel: result.session.label }
       })
@@ -134,12 +135,6 @@ export function createApp(options: CreateAppOptions = {}) {
           const session = publicSpaces.readSession(request.headers)
           if (!session) {
             return reply.code(401).send({ code: 'AUTH_REQUIRED', message: '请先输入测试邀请码进入你的独立空间' })
-          }
-          if (path === '/api/backups' || path.startsWith('/api/backups/')) {
-            return reply.code(403).send({
-              code: 'PUBLIC_MODE_DISABLED',
-              message: '公网测试模式不开放整库备份与恢复，请使用单世界 JSON 导出',
-            })
           }
           request.publicSpace = session
           request.db = publicSpaces.getDatabase(session.spaceId)

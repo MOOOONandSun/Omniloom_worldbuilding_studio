@@ -127,3 +127,4 @@ T06 按 D 记录变化与更正。T07 的事件只记录时间、描述和关联
 - 增量迁移 `009`（schema v9）仅新增 `attachments` 表与复合外键/唯一槽位约束，原始文件按规范 Base64 存在数据库内（支持 PNG/JPEG/WebP/PDF/UTF-8 TXT，单件 1 B–10 MiB，仅本机可用，公网模式禁用）。
 - 单世界导入导出改为原始二进制流式传输（上限 128 MiB / 20 万业务行，JSON v7，兼容导入 v1–v7），导出前提供容量与引用预检；整库备份保持格式 1 并兼容 schema 3–9。
 - V0.4 完整快照保留于 Git/GitHub 标签 `v0.4.0-baseline` 及本地离线备份；主线 `main` 统一升级至 V0.5 并清理历史阶段性冗余文档与旧截图。详见 [V0.5 后端 API](docs/v0.5-backend-api.md)、[V0.5 后端交付](docs/releases/v0.5-backend.md) 与 [V0.5 前端交付](docs/releases/v0.5-frontend.md)。
+- **公网测试模式全功能开放（用户已确认）**：保留邀请码登录、防爆破限流、同源校验与各邀请码独立 SQLite 空间隔离（绝不接触本机正式库 `data/omniloom.sqlite`）；解除公网测试模式对 V0.4 推演沙盒、V0.5 附件/头像/封面、单世界导入导出及各空间独立整库备份恢复的禁用限制，并将恢复代次 `X-Omniloom-Generation` 按空间隔离，互不干扰。

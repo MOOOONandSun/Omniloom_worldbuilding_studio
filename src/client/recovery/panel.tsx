@@ -292,14 +292,17 @@ export function BackupPanel({ projects, pro, publicMode = false, run, refresh, o
   return <details className="backup-panel" onToggle={event => {
     const open = event.currentTarget.open
     setPanelOpen(open)
-    if (publicMode) return
     if (open) run(reload)
     else reset()
   }}>
-    <summary>{publicMode ? '导出世界观' : '备份、恢复与导入导出'}</summary>
-    {!publicMode && <>
+    <summary>备份、恢复与导入导出</summary>
+    <>
       <h3 ref={backupHeadingRef} tabIndex={-1}>整库备份与恢复</h3>
-      <p className="transfer-note">整库备份包含本机全部世界观及所有附件（含回收站）。恢复整库会整体替换当前全部世界与附件；单世界导入只新增独立副本。</p>
+      <p className="transfer-note">
+        {publicMode
+          ? '整库备份包含当前独立测试空间内的全部世界观及所有附件（含回收站），与其他空间完全隔离。恢复整库会整体替换当前空间内的全部世界与附件；单世界导入只新增独立副本。'
+          : '整库备份包含本机全部世界观及所有附件（含回收站）。恢复整库会整体替换当前全部世界与附件；单世界导入只新增独立副本。'}
+      </p>
       <div className="wrap">
         <button type="button" disabled={!backups?.available || importing || exporting} onClick={() => run(async () => {
           setResult(undefined)
@@ -354,7 +357,7 @@ export function BackupPanel({ projects, pro, publicMode = false, run, refresh, o
           </div>
         </div>}
       </div>)}
-    </>}
+    </>
 
     <div className="transfer-section">
       <h3>导出单个世界观</h3>
@@ -405,7 +408,7 @@ export function BackupPanel({ projects, pro, publicMode = false, run, refresh, o
           {!exportPreview.canReimport && <div role="alert" className="warning transfer-alert">
             <strong>超出单世界导出与导回容量范围</strong>
             <p>单世界文件上限为 {formatBytes(exportPreview.limits.maxBytes)}、{formatCount(exportPreview.limits.maxRows)} 行业务记录。此世界观请改用「整库备份」保存全部世界与附件；旧版超限 JSON 无法作为整库快照恢复，请妥善保留原文件。</p>
-            {!publicMode && <button type="button" onClick={jumpToWholeBackup}>前往上方创建整库备份</button>}
+            <button type="button" onClick={jumpToWholeBackup}>前往上方创建整库备份</button>
           </div>}
         </div>}
 
@@ -436,12 +439,12 @@ export function BackupPanel({ projects, pro, publicMode = false, run, refresh, o
           <strong>导出未能完成</strong>
           <p>{exportError.summary}</p>
           {exportError.hint && <p>{exportError.hint}</p>}
-          {exportError.suggestBackup && !publicMode && <button type="button" onClick={jumpToWholeBackup}>前往整库备份</button>}
+          {exportError.suggestBackup && <button type="button" onClick={jumpToWholeBackup}>前往整库备份</button>}
         </div>}
       </> : <p>创建世界观后即可导出。</p>}
     </div>
 
-    {!publicMode && <div className="import-box transfer-section">
+    <div className="import-box transfer-section">
       <h3>导入单个世界观</h3>
       <p className="transfer-note">支持导入织界导出的单世界 JSON 文件（v1–v7，最大 128 MiB）。导入会作为独立新世界保存，不会覆盖你已有的任何世界观。</p>
       <div className="wrap">
@@ -492,6 +495,6 @@ export function BackupPanel({ projects, pro, publicMode = false, run, refresh, o
         </div>
         {onOpenProject && <button type="button" className="primary" onClick={() => onOpenProject(imported.projectId)}>立即打开新世界</button>}
       </div>}
-    </div>}
+    </div>
   </details>
 }

@@ -28,7 +28,7 @@ const reversed=z.strictObject({expectedRevision:version,token:previewTokenSchema
 export function registerBranchHistory(api:FastifyInstance) {
   api.get(v03+'/capabilities',async request=>{
     const {projectId}=baseParams.parse(request.params);scope(dbOf(request),projectId)
-    return {api:'omniloom-v0.3-backend',schemaVersion:currentSchemaVersion,importProject:!request.server.publicMode,
+    return {api:'omniloom-v0.3-backend',schemaVersion:currentSchemaVersion,importProject:true,
       mainBranchFallback:true,features:['maps','worldlines','universes','snapshots','knowledge','novels','storyThreads']}
   })
   api.get(root+'/timeline',async request=>{

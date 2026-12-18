@@ -2,7 +2,6 @@ import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { z } from 'zod'
 import { randomUUID } from 'node:crypto'
 import { databaseGenerationHeader } from '../../shared/backups.js'
-import { fail } from '../history/statements.js'
 import type { Readable } from 'node:stream'
 import { createBackup, listBackups, previewBackup, restoreBackup } from './store.js'
 import { importProject } from './project-import.js'
@@ -20,35 +19,50 @@ function database(request: FastifyRequest) {
 function exportSource(request: FastifyRequest) {
   const { id } = params.parse(request.params)
   const db = database(request)
-  if (request.server.publicMode && db.prepare('SELECT 1 FROM attachments WHERE world_id=? LIMIT 1').get(id)) {
-    fail(409, 'LOCAL_EXPORT_REQUIRED', '该世界包含本机附件，请使用本机工作台导出完整项目')
-  }
   return { db, id }
 }
 
 export function registerBackups(api: FastifyInstance) {
   const instance = randomUUID()
-  let revision = 0
-  let generation = instance + ':' + revision
+  const revisions = new Map<string, number>()
   const pending = new WeakMap<FastifyRequest, string>()
+  const spaceKey = (request: FastifyRequest) => request.publicSpace?.spaceId ?? 'local'
+  const generationOf = (key: string) =>
+    key === 'local' ? `${instance}:${revisions.get(key) ?? 0}` : `${instance}:${key}:${revisions.get(key) ?? 0}`
+  const bumpGeneration = (key: string) => {
+    const next = (revisions.get(key) ?? 0) + 1
+    revisions.set(key, next)
+    return generationOf(key)
+  }
   api.addHook('onRequest', async (request, reply) => {
-    pending.set(request, generation)
-    reply.header(databaseGenerationHeader, generation)
+    const gen = generationOf(spaceKey(request))
+    pending.set(request, gen)
+    reply.header(databaseGenerationHeader, gen)
   })
   api.addHook('preHandler', async (request, reply) => {
+    const key = spaceKey(request)
+    const gen = generationOf(key)
     const path = request.url.split('?')[0]
+    reply.header(databaseGenerationHeader, gen)
+    if (request.publicSpace) {
+      pending.set(request, gen)
+    }
     if (request.method === 'GET' || request.method === 'HEAD' ||
       path === '/api/session/login' || path === '/api/session/logout') return
     const supplied = request.headers[databaseGenerationHeader]
     const browser = request.headers['sec-fetch-site'] !== undefined ||
       request.headers['sec-fetch-mode'] !== undefined || request.headers['user-agent']?.startsWith('Mozilla/')
-    if (pending.get(request) !== generation || ((browser || supplied !== undefined) && supplied !== generation)) {
-      if (path === '/api/projects/import' && request.method === 'POST' && !request.server.publicMode) {
+    if (pending.get(request) !== gen || ((browser || supplied !== undefined) && supplied !== gen)) {
+      if (path === '/api/projects/import' && request.method === 'POST') {
         if (Number(request.headers['content-length']) > limits.maxBytes) throw new TransferLimitError()
         await receiveFile((request.body as { stream: Readable }).stream)
       }
       return reply.code(409).send({ code: 'RESTORED', message: '服务已重启或整库已恢复，请保留输入并刷新页面后再保存' })
     }
+  })
+  api.addHook('onSend', async (request, reply, payload) => {
+    reply.header(databaseGenerationHeader, generationOf(spaceKey(request)))
+    return payload
   })
   api.get('/backups', async request => listBackups(database(request)))
   api.post('/backups', async (request, reply) => {
@@ -59,8 +73,7 @@ export function registerBackups(api: FastifyInstance) {
   api.post('/backups/:id/restore', async (request, reply) => {
     const { token } = confirm.parse(request.body)
     const result = restoreBackup(database(request), params.parse(request.params).id, token)
-    generation = instance + ':' + (++revision)
-    reply.header(databaseGenerationHeader, generation)
+    reply.header(databaseGenerationHeader, bumpGeneration(spaceKey(request)))
     return result
   })
   api.register(async imports => {
@@ -70,16 +83,13 @@ export function registerBackups(api: FastifyInstance) {
       done(null, { stream })
     })
     imports.post<{ Body: { stream: Readable } }>('/projects/import', { bodyLimit: limits.maxBytes }, async (request, reply) => {
-      if (request.server.publicMode) {
-        return reply.code(403).send({ code: 'PUBLIC_MODE_DISABLED', message: '公网内测仅开放导出，请在本机版导入' })
-      }
       if (Number(request.headers['content-length']) > limits.maxBytes) {
         throw new TransferLimitError()
       }
       const work = temporaryTransfer()
       try {
         await receiveFile(request.body.stream, work.file)
-        if (pending.get(request) !== generation) {
+        if (pending.get(request) !== generationOf(spaceKey(request))) {
           return reply.code(409).send({ code: 'RESTORED', message: '上传期间已恢复整库，请刷新后重新导入' })
         }
         return reply.code(201).send(importProject(database(request), work))

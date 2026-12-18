@@ -155,13 +155,13 @@ function NumericTrajectoryChart({
 }
 
 export function SimulationView({
-  root, capabilities, capabilitiesReady = true, publicMode, branches, activeBranchId, overview, calendar, pro, readOnly,
+  root, capabilities, capabilitiesReady = true, branches, activeBranchId, overview, calendar, pro, readOnly,
   initialExperimentId, onOpenEntity, onOpenEvent, onActiveExperimentChange, onDirtyChange, onWorldMutated, run,
 }: {
   root: string
   capabilities?: V04Capabilities
   capabilitiesReady?: boolean
-  publicMode: boolean
+  publicMode?: boolean
   branches: WorldlineBranch[]
   activeBranchId: string
   overview: ProjectOverview
@@ -176,12 +176,6 @@ export function SimulationView({
   onWorldMutated?: () => void
   run: Run
 }) {
-  if (publicMode) {
-    return <section className="v03-card" aria-label="离线推演沙盒">
-      <h2>离线推演沙盒</h2>
-      <p>离线推演目前仅在本机工作台开放，公网测试模式下已禁用。</p>
-    </section>
-  }
   if (!capabilitiesReady) {
     return <section className="v03-card" aria-label="离线推演沙盒">
       <h2>离线推演沙盒</h2>

@@ -140,9 +140,6 @@ function list(db: DatabaseSync, world: string, query: z.infer<typeof filters>) {
 
 export function registerAttachments(api: FastifyInstance) {
   api.register(async routes => {
-    routes.addHook('preHandler', async (request, reply) => {
-      if (request.server.publicMode) return reply.code(403).send({ code: 'PUBLIC_MODE_DISABLED', message: '附件仅限本机使用' })
-    })
     routes.get('/capabilities', async request => {
       scope(dbOf(request), baseParams.parse(request.params).projectId)
       return { api: 'omniloom-v0.5-backend', schemaVersion: currentSchemaVersion, maxBytes,

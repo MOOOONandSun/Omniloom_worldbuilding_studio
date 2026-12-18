@@ -122,9 +122,9 @@ export function Workspace({
 
   const [capabilities, setCapabilities] = useState<V03Capabilities>()
   const [v04Capabilities, setV04Capabilities] = useState<V04Capabilities>()
-  const [v04Ready, setV04Ready] = useState(publicMode)
+  const [v04Ready, setV04Ready] = useState(false)
   const [v05Capabilities, setV05Capabilities] = useState<V05Capabilities>()
-  const [v05Ready, setV05Ready] = useState(publicMode)
+  const [v05Ready, setV05Ready] = useState(false)
   const [attachmentsVersion, setAttachmentsVersion] = useState(0)
   const [branches, setBranches] = useState<WorldlineBranch[]>([fallbackMainBranch])
   const branchKey = 'branch.' + project.id
@@ -140,14 +140,14 @@ export function Workspace({
 
   useEffect(() => {
     let active = true
-    setV04Ready(publicMode)
-    setV05Ready(publicMode)
+    setV04Ready(false)
+    setV05Ready(false)
     setV05Capabilities(undefined)
     void Promise.all([
       request<V03Capabilities>(root + '/v03/capabilities').catch(() => undefined),
       request<WorldlineBranch[]>(root + '/v03/branches').catch(() => undefined),
-      publicMode ? Promise.resolve(undefined) : request<V04Capabilities>(root + '/v04/capabilities').catch(() => undefined),
-      publicMode ? Promise.resolve(undefined) : probeV05Capabilities(root),
+      request<V04Capabilities>(root + '/v04/capabilities').catch(() => undefined),
+      probeV05Capabilities(root),
     ]).then(([caps, list, caps04, caps05]) => {
       if (!active) return
       if (caps) setCapabilities(caps)
@@ -158,7 +158,7 @@ export function Workspace({
       setV05Ready(true)
     })
     return () => { active = false }
-  }, [root, publicMode])
+  }, [root])
 
   const [page, setPage] = useState('about')
   const [menu, setMenu] = useState(false)
@@ -700,10 +700,10 @@ export function Workspace({
       { id: 'view:novels', group: '多维世界', label: '小说工坊', keywords: 'novel chapter scene', action: () => go('novels') },
       { id: 'view:story-threads', group: '多维世界', label: '创作线（故事线/伏笔/成长弧）', keywords: 'storyline foreshadowing arc', action: () => go('story-threads') },
     ]
-    if (!publicMode && v05Capabilities) {
+    if (v05Capabilities) {
       items.push({ id: 'view:attachments', group: '工作台视图', label: '附件与媒体库（头像/封面/文件/回收站）', keywords: 'attachment image avatar cover pdf txt', action: () => go('attachments') })
     }
-    if (!publicMode && v04Capabilities) {
+    if (v04Capabilities) {
       items.push({ id: 'view:simulation', group: '多维世界', label: '推演沙盒（规则与数值实验）', keywords: 'simulation sandbox formula rules', action: () => go('simulation') })
     }
     if (pro) items.push({ id: 'view:schema', group: '工作台视图', label: '类型与字段', action: () => go('schema') })
@@ -732,7 +732,7 @@ export function Workspace({
       } },
     )
     return items
-  }, [entities, types, pro, theme, worldDeleted, publicMode, v04Capabilities, v05Capabilities])
+  }, [entities, types, pro, theme, worldDeleted, v04Capabilities, v05Capabilities])
 
   const title = d && !d.base.id ? '创建' + (d.category || '自定义类别') : d && distinguish(entities, d.base.id)
 
@@ -764,7 +764,7 @@ export function Workspace({
       <button type="button" aria-current={page === 'calendar' ? 'true' : undefined} onClick={() => go('calendar')}>
         <NavIcon name="calendar" />时间与历法{calendarDirty ? ' · 编辑中' : ''}
       </button>
-      {!publicMode && v05Capabilities && <button type="button" aria-current={page === 'attachments' ? 'true' : undefined} onClick={() => go('attachments')}>
+      {v05Capabilities && <button type="button" aria-current={page === 'attachments' ? 'true' : undefined} onClick={() => go('attachments')}>
         <NavIcon name="attachments" />附件与媒体
       </button>}
       <div className="nav-group-label">动态历史</div>
@@ -777,7 +777,7 @@ export function Workspace({
         <button type="button" key={section} aria-current={page === section ? 'true' : undefined} onClick={() => go(section)}>
           <NavIcon name={section} />{label}{section === 'novels' && novelDirty ? ' · 编辑中' : ''}
         </button>)}
-      {!publicMode && v04Capabilities && <button type="button" aria-current={page === 'simulation' ? 'true' : undefined} onClick={() => go('simulation')}>
+      {v04Capabilities && <button type="button" aria-current={page === 'simulation' ? 'true' : undefined} onClick={() => go('simulation')}>
         <NavIcon name="simulation" />推演沙盒{simDirty ? ' · 配置中' : ''}
       </button>}
       {calendars.length >= 2 && <div className="nav-cal-switch">
@@ -822,13 +822,13 @@ export function Workspace({
       <div className="content">
         <DocumentsView active={page === 'documents'} pro={pro} readOnly={worldDeleted} projectId={project.id} root={root} branchRoot={activeBranchRoot} entities={entities}
           overview={p} calendar={activeCalendar} timeSelection={timeSelection} onTimeSelection={chooseHistoryTime}
-          v05Capabilities={publicMode ? undefined : v05Capabilities} attachmentsRefreshToken={attachmentsVersion}
+          v05Capabilities={v05Capabilities} attachmentsRefreshToken={attachmentsVersion}
           draft={documentDraft} setDraft={setDocumentDraft} openEntity={id => open(id)} run={routeSafeRun}
           navigation={docsNav} onActiveDocChange={id => { if (pageRef.current === 'documents') onRouteChange({ section: 'docs', id }) }} />
         <EventsView key={activeBranch.id} active={page === 'events'} pro={pro} readOnly={worldDeleted} projectId={project.id} root={root} branchRoot={activeBranchRoot}
           calendar={activeCalendar} calendars={calendars} onSelectCalendar={selectCalendar}
           onOpenCalendarPanel={() => go('calendar')} entities={entities} overview={p} onOpenTimeline={() => go('timeline')}
-          v05Capabilities={publicMode ? undefined : v05Capabilities} attachmentsRefreshToken={attachmentsVersion}
+          v05Capabilities={v05Capabilities} attachmentsRefreshToken={attachmentsVersion}
           draft={eventDraft} setDraft={setEventDraft} openEntity={id => open(id)} run={routeSafeRun}
           navigation={eventsNav} onActiveEventChange={id => { if (pageRef.current === 'events') onRouteChange({ section: 'events', id }) }}
           onSaved={() => setEventsVersion(v => v + 1)} onOverviewRefresh={refreshOverview} />
@@ -903,7 +903,7 @@ export function Workspace({
           calendar={activeCalendar}
           timeSelection={timeSelection}
           onTimeSelection={chooseHistoryTime}
-          v05Capabilities={publicMode ? undefined : v05Capabilities}
+          v05Capabilities={v05Capabilities}
           attachmentsRefreshToken={attachmentsVersion}
           pro={pro}
           readOnly={worldDeleted}
@@ -980,7 +980,7 @@ export function Workspace({
           onChanged={() => setAttachmentsVersion(v => v + 1)}
         />}
         {page === 'about' && <>
-          {!publicMode && v05Capabilities && <SlotImageControl
+          {v05Capabilities && <SlotImageControl
             projectId={project.id}
             root={root}
             ownerType="world"
@@ -1010,8 +1010,8 @@ export function Workspace({
             <button type="button" onClick={() => go('knowledge')}><NavIcon name="knowledge" /><b>角色认知</b></button>
             <button type="button" onClick={() => go('novels')}><NavIcon name="novels" /><b>小说工坊</b></button>
             <button type="button" onClick={() => go('story-threads')}><NavIcon name="story-threads" /><b>创作线</b></button>
-            {!publicMode && v05Capabilities && <button type="button" onClick={() => go('attachments')}><NavIcon name="attachments" /><b>附件与媒体</b></button>}
-            {!publicMode && v04Capabilities && <button type="button" onClick={() => go('simulation')}><NavIcon name="simulation" /><b>推演沙盒</b></button>}
+            {v05Capabilities && <button type="button" onClick={() => go('attachments')}><NavIcon name="attachments" /><b>附件与媒体</b></button>}
+            {v04Capabilities && <button type="button" onClick={() => go('simulation')}><NavIcon name="simulation" /><b>推演沙盒</b></button>}
             <button type="button" onClick={() => go('timeline')}><NavIcon name="timeline" /><b>历史时间线</b></button>
             <button type="button" onClick={() => go('graph')}><NavIcon name="graph" /><b>知识图谱</b></button>
             <button type="button" onClick={() => go('calendar')}><NavIcon name="calendar" /><b>时间与历法</b></button>
@@ -1032,7 +1032,7 @@ export function Workspace({
               })}>放弃修改</button>}
             </div>}
           </details>
-          {!publicMode && v05Capabilities && <OwnerAttachments
+          {v05Capabilities && <OwnerAttachments
             projectId={project.id}
             root={root}
             ownerType="world"
@@ -1092,7 +1092,7 @@ export function Workspace({
         {d && <form className="entity-edit" onSubmit={e => { e.preventDefault(); save() }}>
           {d.base.id && <h2 id="entity-edit" tabIndex={-1}>{pro ? <>实体资料 <Help title="实体">每个角色、国家或城市都可以单独保存为一份资料，这就是一个实体。</Help></> : '基本资料'}</h2>}
           {d.base.archivedAt && <p className="warning">资料已移入回收站。恢复后可以继续编辑。</p>}
-          {d.base.id && !publicMode && v05Capabilities && <SlotImageControl
+          {d.base.id && v05Capabilities && <SlotImageControl
             projectId={project.id}
             root={root}
             ownerType="entity"
@@ -1140,7 +1140,7 @@ export function Workspace({
             else delete updated[page]
             return updated
           })} openEntity={id => open(id)} run={run} />}
-        {d?.base.id && !publicMode && v05Capabilities && <OwnerAttachments
+        {d?.base.id && v05Capabilities && <OwnerAttachments
           projectId={project.id}
           root={root}
           ownerType="entity"

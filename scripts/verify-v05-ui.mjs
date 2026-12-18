@@ -684,34 +684,36 @@ async function runPublicModeCheck() {
     await tab.click('进入测试空间')
     await tab.shows('我的世界观')
 
-    // Verify whole-DB backup and single-world import are hidden
+    // Verify full backup, restore, and single-world import/export are enabled in public mode
+    await tab.click('备份、恢复与导入导出', 'body', 'summary')
+    await tab.shows('整库备份与恢复')
     const homeFlags = await tab.eval(() => {
       const text = document.body.innerText
       return {
         hasImport: text.includes('导入单个世界观'),
         hasWholeBackup: text.includes('创建整库备份'),
-        hasExportSummary: text.includes('导出世界观'),
+        hasBackupSummary: text.includes('备份、恢复与导入导出'),
       }
     })
-    assert.equal(homeFlags.hasImport, false, 'Import must be hidden in public mode')
-    assert.equal(homeFlags.hasWholeBackup, false, 'Whole-DB backup must be hidden in public mode')
-    assert.equal(homeFlags.hasExportSummary, true)
+    assert.equal(homeFlags.hasImport, true, 'Import must be enabled in public mode')
+    assert.equal(homeFlags.hasWholeBackup, true, 'Whole-space backup must be enabled in public mode')
+    assert.equal(homeFlags.hasBackupSummary, true)
 
-    await tab.fillInputByLabel('世界名称', '公网只读测试界')
+    await tab.fillInputByLabel('世界名称', '公网完整功能测试界')
     await tab.click('创建世界观')
     await tab.shows('创建角色')
-    await wait(400)
+    await tab.shows('世界观封面')
+    await tab.shows('附件与媒体')
+    await tab.shows('推演沙盒')
 
     const pubWorldFlags = await tab.eval(() => ({
       hasAttachmentsNav: document.body.innerText.includes('附件与媒体'),
       hasCoverSection: !!document.querySelector('section[aria-label="世界观封面"]'),
       hasSimNav: document.body.innerText.includes('推演沙盒'),
     }))
-    assert.equal(pubWorldFlags.hasAttachmentsNav, false, 'Attachments nav must be hidden in public mode')
-    assert.equal(pubWorldFlags.hasCoverSection, false, 'World cover must be hidden in public mode')
-    assert.equal(pubWorldFlags.hasSimNav, false, 'Simulation nav must be hidden in public mode')
-    const probedV05 = tab.apiRequests.some(r => r.includes('/v05/'))
-    assert.equal(probedV05, false, 'Public mode must NOT probe /v05/capabilities: ' + tab.apiRequests.join(', '))
+    assert.equal(pubWorldFlags.hasAttachmentsNav, true, 'Attachments nav must be enabled in public mode')
+    assert.equal(pubWorldFlags.hasCoverSection, true, 'World cover must be enabled in public mode')
+    assert.equal(pubWorldFlags.hasSimNav, true, 'Simulation nav must be enabled in public mode')
     console.log('PUBLIC_MODE_V05_UI_OK')
   } finally {
     tab.close()

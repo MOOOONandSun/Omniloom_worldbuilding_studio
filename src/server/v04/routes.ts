@@ -28,11 +28,6 @@ const run=exp+'/runs/:runId'
 
 export function registerSimulation(api:FastifyInstance) {
   api.register(async routes=>{
-    routes.addHook('preHandler',async (request,reply)=>{
-      if(request.server.publicMode) return reply.code(403).send({
-        code:'PUBLIC_MODE_DISABLED',message:'离线推演目前仅在本机工作台开放',
-      })
-    })
     routes.get('/capabilities',async request=>{
       const {projectId}=baseParams.parse(request.params); scope(dbOf(request),projectId)
       return {api:'omniloom-v0.4-backend',schemaVersion:currentSchemaVersion,engineVersion:simulationEngineVersion,

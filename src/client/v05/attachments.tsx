@@ -981,7 +981,6 @@ export function AttachmentsLibraryView({
   overview,
   capabilities,
   capabilitiesReady,
-  publicMode,
   readOnly,
   pro,
   onOpenWorld,
@@ -996,7 +995,7 @@ export function AttachmentsLibraryView({
   overview: ProjectOverview
   capabilities?: V05Capabilities
   capabilitiesReady: boolean
-  publicMode: boolean
+  publicMode?: boolean
   readOnly: boolean
   pro: boolean
   onOpenWorld: () => void
@@ -1061,11 +1060,6 @@ export function AttachmentsLibraryView({
     return () => { reqIdRef.current += 1 }
   }, [root, ownerFilter, roleFilter, archivedFilter, capabilities?.api])
 
-  if (publicMode) {
-    return <section className="v05-attachments" aria-label="附件与媒体库">
-      <p>公网测试模式不开放附件上传与媒体库功能，请在本机工作台中使用。</p>
-    </section>
-  }
   if (!capabilitiesReady) {
     return <section className="v05-attachments" aria-label="附件与媒体库">
       <p role="status">正在检查本机附件能力…</p>
