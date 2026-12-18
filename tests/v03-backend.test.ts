@@ -172,7 +172,7 @@ it('当前 schema 导出、复制、整库备份与恢复保留 V0.3 外键及�
   const plot=await api.write<Versioned>(base+'/story-threads',{title:'线索',novelId:novel.id,kind:'foreshadowing'})
   await api.write(base+'/story-threads/'+plot.id+'/nodes',{title:'先埋线',phase:'plant',worldTick:10,sceneId:scene.id})
   const exported=await api.read<Bundle>(p.root+'/export')
-  expect(exported.schemaVersion).toBe(8)
+  expect(exported.schemaVersion).toBe(9)
   const clone=await api.write<Imported>('/projects/import',exported)
   const copy=await api.read<Bundle>('/projects/'+clone.projectId+'/export')
   for(const name of ['worldline_forks','historical_snapshots','map_layers','map_markers','knowledge_records','novel_scenes','story_thread_nodes']) {

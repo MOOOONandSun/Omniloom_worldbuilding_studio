@@ -21,6 +21,7 @@ import { registerStoryThreads } from './v03/story.js'
 import { registerBranchHistory } from './v03/branch-history.js'
 import { registerBackups } from './recovery/routes.js'
 import { registerSimulation } from './v04/routes.js'
+import { registerAttachments } from './v05/routes.js'
 
 declare module 'fastify' {
   interface FastifyInstance {
@@ -159,6 +160,7 @@ export function createApp(options: CreateAppOptions = {}) {
       registerStoryThreads(api)
       registerBranchHistory(api)
       registerSimulation(api)
+      registerAttachments(api)
     }, { prefix: '/api' })
   } else {
     app.get('/api/session', async (_request, reply) => {

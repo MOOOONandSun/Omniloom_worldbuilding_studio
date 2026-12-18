@@ -117,7 +117,7 @@ it('WAL 下整库恢复后重启核对全部业务表，恢复前副本可再次
   expect(download.body).not.toContain(b)
   expect(download.body).toContain('中文样例正文')
   const file = download.json()
-  expect(file).toMatchObject({ application: 'omniloom', format: 'project-json', version: 6, schemaVersion: 8, projectId: a })
+  expect(file).toMatchObject({ application: 'omniloom', format: 'project-json', version: 7, schemaVersion: 9, projectId: a })
   expect(file.data.calendars).toHaveLength(1)
   expect(file.data.calendar_eras).toHaveLength(1)
   expect(Object.keys(file.data).sort()).toEqual(Object.keys(before).filter(name => name !== 'schema_migrations').sort())
@@ -337,7 +337,7 @@ it('通过 R2 只读校验并临时升新版恢复 v3 旧备份，拒绝篡改�
   seed(api.db, '当前库项目')
   // 创建一次备份以初始化本机备份根目录
   const anchor = await api.save()
-  expect(anchor.schemaVersion).toBe(8)
+  expect(anchor.schemaVersion).toBe(9)
   const backupRoot = join(api.folder(anchor.id), '..')
 
   // 构造真实的 v3 备份快照
@@ -413,8 +413,8 @@ it('通过 R2 只读校验并临时升新版恢复 v3 旧备份，拒绝篡改�
   }))
   expect((await api.get('/backups/' + v3Id + '/preview')).statusCode).toBe(422)
 
-  // 拒绝超前版本 schemaVersion = 9 的备份
-  writeFileSync(join(v3Folder, 'manifest.json'), JSON.stringify({ ...v3Manifest, schemaVersion: 9 }))
+  // 拒绝超前版本 schemaVersion = 10 的备份
+  writeFileSync(join(v3Folder, 'manifest.json'), JSON.stringify({ ...v3Manifest, schemaVersion: 10 }))
   expect((await api.get('/backups/' + v3Id + '/preview')).statusCode).toBe(422)
 
   // v5 仍拒绝违反 T10 历法不变量（缺失纪元）的备份
@@ -460,7 +460,7 @@ it('真实 schema v4 备份先只读校验再升新版，旧数据不重写，�
     expect(restored[table]).toEqual([])
   }
   expect(readFileSync(file)).toEqual(bytes)
-  expect((await api.get('/projects/' + worldId + '/export')).json()).toMatchObject({ version: 6, schemaVersion: 8 })
+  expect((await api.get('/projects/' + worldId + '/export')).json()).toMatchObject({ version: 7, schemaVersion: 9 })
   await api.restart()
   expect(allRows(api.db)).toEqual(restored)
 })

@@ -10,6 +10,7 @@ import {
   ProjectRequestError, readEntity, updateEntity, updateEntry, updateProject,
 } from './store.js'
 import { templates } from './templates.js'
+import { TransferLimitError } from '../recovery/project-file.js'
 
 const projectParams = z.object({ projectId: projectIdSchema })
 const entityParams = projectParams.extend({ entityId: projectIdSchema })
@@ -37,13 +38,17 @@ export async function registerProjects(app: FastifyInstance) {
       const isLogout = request.method === 'POST' && path === '/api/session/logout'
       if (request.method !== 'DELETE' && !isLogout) {
         const type = request.headers['content-type']?.split(';')[0]?.trim().toLowerCase()
-        if (type !== 'application/json') {
+        const binaryImport = request.method === 'POST' && path === '/api/projects/import' && type === 'application/octet-stream'
+        if (type !== 'application/json' && !binaryImport) {
           return reply.code(415).send({ code: 'JSON_REQUIRED', message: '写入请求须使用 application/json' })
         }
       }
     }
   })
   app.setErrorHandler((error, request, reply) => {
+    if (error instanceof TransferLimitError) {
+      return reply.code(413).send({ code: 'PROJECT_TRANSFER_LIMIT', message: error.message })
+    }
     if (error instanceof z.ZodError) {
       return reply.code(400).send({
         code: 'INVALID_INPUT', message: '请检查请求字段和值',

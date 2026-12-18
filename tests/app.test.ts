@@ -245,12 +245,20 @@ describe('本地服务', () => {
       expect(blockedSimulation.statusCode).toBe(403)
       expect(blockedSimulation.json().code).toBe('PUBLIC_MODE_DISABLED')
 
+      for (const endpoint of ['capabilities', 'attachments']) {
+        const url = '/api/projects/' + projectA.id + '/v05/' + endpoint
+        expect((await publicApp.inject({ url, headers: { host: tunnelHost } })).statusCode).toBe(401)
+        const denied = await publicApp.inject({ url, headers: { host: tunnelHost, cookie: cookieA } })
+        expect(denied.statusCode).toBe(403)
+        expect(denied.json().code).toBe('PUBLIC_MODE_DISABLED')
+      }
+
       const exportedA = await publicApp.inject({
         url: `/api/projects/${projectA.id}/export`,
         headers: { host: tunnelHost, cookie: cookieA },
       })
       expect(exportedA.statusCode, exportedA.body).toBe(200)
-      expect(exportedA.json()).toMatchObject({ format: 'project-json', version: 6, schemaVersion: 8, projectId: projectA.id })
+      expect(exportedA.json()).toMatchObject({ format: 'project-json', version: 7, schemaVersion: 9, projectId: projectA.id })
 
       for (const blockedBackup of [
         { method: 'GET' as const, url: '/api/backups' },

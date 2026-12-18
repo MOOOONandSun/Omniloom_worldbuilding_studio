@@ -375,7 +375,7 @@ it('004 至 007 串行迁移幂等，v3 升新版与从零建库一致并无损�
     const upgraded = openStorage(path)
     try {
       expect(upgraded.prepare('SELECT version FROM schema_migrations ORDER BY version').all().map(row => row.version))
-        .toEqual([1, 2, 3, 4, 5, 6, 7, 8])
+        .toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9])
       if (attempt === 0) {
         const fresh = openMemory()
         const shape = (conn: DatabaseSync) => JSON.stringify(conn.prepare(`

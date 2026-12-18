@@ -141,7 +141,7 @@ it('原区间的终点继续不含，终点上的作者值未被覆写，只有�
 it('规则版本只追加；种子与固定模板可重算，规则或变量输入不合约时不产生运行',async()=>{
   const api=await backend(),p=await api.project(),base=v04(p)
   const caps=await api.read<{schemaVersion:number;engineVersion:number}>(base+'/capabilities')
-  expect(caps).toMatchObject({schemaVersion:8,engineVersion:1})
+  expect(caps).toMatchObject({schemaVersion:9,engineVersion:1})
   const saved=await api.write<{id:string;latest:{id:string;version:number}}>(base+'/rule-sets',
     {name:'实验配方',program:setting('stock',23)})
   const v2=await api.write<{id:string;version:number}>(base+'/rule-sets/'+saved.id+'/versions',
@@ -200,7 +200,7 @@ it('新版单世界复制和整库恢复保留规则、实验、采纳收据及�
     template:{kind:'saved',ruleVersionId:saved.latest.id},events:[{step:2,title:'码头开张'}]})
   const savedReceipt=await accept(api,url,await api.read<Review>(url+'/review'))
   const exported=await api.read<Bundle>(p.root+'/export')
-  expect(exported).toMatchObject({version:6,schemaVersion:8})
+  expect(exported).toMatchObject({version:7,schemaVersion:9})
   const copy=await api.write<Imported>('/projects/import',exported)
   const cloned='/projects/'+copy.projectId
   const data=(await api.read<Bundle>(cloned+'/export')).data
@@ -222,7 +222,7 @@ it('新版单世界复制和整库恢复保留规则、实验、采纳收据及�
   expect((await api.call('/projects/import',corrupt)).json().code).toBe('INVALID_PROJECT_IMPORT')
   expect(await api.read<unknown[]>('/projects')).toHaveLength(2)
   const checkpoint=await api.write<{id:string;schemaVersion:number}>('/backups',{})
-  expect(checkpoint.schemaVersion).toBe(8)
+  expect(checkpoint.schemaVersion).toBe(9)
   const extra=await api.write<Exp>(base+'/experiments',{title:'恢复点之后',startTick:0,stepTicks:1})
   const preview=await api.read<{token:string}>('/backups/'+checkpoint.id+'/preview')
   await api.write('/backups/'+checkpoint.id+'/restore',{token:preview.token,confirm:'恢复整库'},200)
@@ -239,16 +239,16 @@ it('旧 v7 的实际 SQLite 启动时无损升级；v5 单世界 JSON 仍可导�
     const created=createProject(db,{name:'v7 旧世界',calendarPreset:'single'})
     db.close()
     db=openStorage(file)
-    expect(db.prepare('SELECT version FROM schema_migrations ORDER BY version DESC LIMIT 1').get()?.version).toBe(8)
+    expect(db.prepare('SELECT version FROM schema_migrations ORDER BY version DESC LIMIT 1').get()?.version).toBe(9)
     expect(db.prepare('SELECT main_branch_id FROM worlds WHERE id=?').get(created.worldId)?.main_branch_id).toBe(created.branchId)
     expect(db.prepare('SELECT count(*) AS n FROM simulation_experiments').get()?.n).toBe(0)
   } finally { db.close(); rmSync(file,{force:true}); rmdirSync(dir) }
   const api=await backend(),p=await api.project()
   const portable=await api.read<Bundle>(p.root+'/export')
   portable.version=5;portable.schemaVersion=7
-  for(const key of Object.keys(portable.data))if(key.startsWith('simulation_'))delete portable.data[key]
+  for(const key of Object.keys(portable.data))if(key.startsWith('simulation_') || key==='attachments')delete portable.data[key]
   const copied=await api.write<Imported>('/projects/import',portable)
-  expect(copied.schemaVersion).toBe(8)
+  expect(copied.schemaVersion).toBe(9)
   expect(copied.counts.simulation_experiments).toBe(0)
 })
 
