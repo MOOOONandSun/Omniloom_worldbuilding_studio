@@ -1,0 +1,296 @@
+/* V0.4 Offline Simulation Sandbox Styles */
+
+.sim-shell {
+  display: grid;
+  gap: 18px;
+}
+
+.sim-sandbox-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--line-strong);
+  background: color-mix(in srgb, var(--soft) 55%, var(--surface));
+  font-size: 13px;
+}
+
+.sim-sandbox-banner strong {
+  color: var(--accent-ink);
+}
+
+.sim-split {
+  display: grid;
+  grid-template-columns: minmax(240px, 290px) minmax(0, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+
+.sim-split > :first-child {
+  position: sticky;
+  top: 72px;
+}
+
+.sim-bindings-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 10px;
+}
+
+.sim-binding-tile {
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface-alt);
+  padding: 10px 12px;
+  display: grid;
+  gap: 4px;
+}
+
+.sim-binding-tile[data-kind="fact"] {
+  border-left: 3px solid var(--accent);
+}
+
+.sim-binding-tile[data-kind="parameter"] {
+  border-left: 3px solid var(--gold);
+}
+
+.sim-binding-key {
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.sim-binding-val {
+  font-size: 15px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--accent-ink);
+}
+
+.sim-run-card {
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface);
+  padding: 10px 12px;
+  display: grid;
+  gap: 6px;
+  border-left: 3px solid var(--line-strong);
+}
+
+.sim-run-card[data-state="pending"] {
+  border-left-color: var(--gold);
+}
+
+.sim-run-card[data-state="accepted"] {
+  border-left-color: var(--accent);
+}
+
+.sim-run-card[data-state="discarded"] {
+  opacity: 0.72;
+  border-style: dashed;
+}
+
+.sim-run-card.selected {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--soft) 48%, var(--surface));
+}
+
+.sim-chart-box {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-alt);
+  padding: 12px 14px;
+  display: grid;
+  gap: 10px;
+}
+
+.sim-chart-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+  overflow: visible;
+}
+
+.sim-chart-grid {
+  stroke: var(--line);
+  stroke-dasharray: 3 4;
+  stroke-width: 1;
+}
+
+.sim-chart-axis {
+  fill: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.sim-chart-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.sim-legend-dot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  margin-right: 5px;
+}
+
+.sim-step-list {
+  list-style: none;
+  margin: 0;
+  padding: 2px 0 2px 22px;
+  position: relative;
+  display: grid;
+  gap: 10px;
+}
+
+.sim-step-list::before {
+  content: "";
+  position: absolute;
+  left: 7px;
+  top: 12px;
+  bottom: 12px;
+  width: 2px;
+  background: linear-gradient(to bottom, var(--accent), var(--gold));
+}
+
+.sim-step-item {
+  position: relative;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface);
+  padding: 10px 13px;
+  display: grid;
+  gap: 6px;
+}
+
+.sim-step-item::before {
+  content: "";
+  position: absolute;
+  left: -20px;
+  top: 14px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--surface);
+  border: 2.5px solid var(--accent);
+}
+
+.sim-step-item[data-has-events="true"]::before {
+  border-color: var(--gold);
+  background: var(--gold);
+}
+
+.sim-diff-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.sim-diff-table th,
+.sim-diff-table td {
+  text-align: left;
+  padding: 7px 9px;
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+}
+
+.sim-diff-table th {
+  font-size: 12px;
+  color: var(--muted);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.sim-diff-table td:first-child {
+  white-space: nowrap;
+}
+
+.sim-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.sim-fingerprint {
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 12px;
+  color: var(--muted);
+  background: var(--surface-alt);
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+}
+
+.sim-approval-box {
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--surface-elevated);
+  padding: 14px 16px;
+  display: grid;
+  gap: 12px;
+}
+
+.sim-approval-box[data-blocked="true"] {
+  border-color: color-mix(in srgb, var(--danger-ink) 45%, var(--line));
+}
+
+.sim-rule-card {
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface);
+  padding: 11px 13px;
+  display: grid;
+  gap: 8px;
+}
+
+.sim-formula-code {
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 12.5px;
+  background: var(--surface-alt);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 5px 9px;
+  color: var(--ink);
+  word-break: break-word;
+}
+
+.sim-json-area {
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 13px;
+  line-height: 1.55;
+  min-height: 180px;
+}
+
+.sim-row-edit {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 8px;
+  align-items: end;
+}
+
+@media (max-width: 960px) {
+  .sim-split {
+    grid-template-columns: 1fr;
+  }
+  .sim-split > :first-child {
+    position: static;
+  }
+}
+
+@media (max-width: 520px) {
+  .sim-bindings-grid {
+    grid-template-columns: 1fr;
+  }
+  .sim-approval-box {
+    padding: 12px;
+  }
+}

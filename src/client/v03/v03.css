@@ -1,0 +1,540 @@
+/* V0.3 Multi-Perspective Worldbuilding Studio Styles */
+
+/* Shared V0.3 Workspace Surface & Tabs */
+.v03-shell {
+  display: grid;
+  gap: 18px;
+}
+
+.v03-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 4px;
+  border-radius: 10px;
+  background: var(--surface-alt);
+  border: 1px solid var(--line);
+  width: fit-content;
+  max-width: 100%;
+}
+
+.v03-tabs button {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-weight: 500;
+  padding: 7px 14px;
+  border-radius: 7px;
+  white-space: nowrap;
+}
+
+.v03-tabs button[aria-selected="true"],
+.v03-tabs button[aria-pressed="true"] {
+  background: var(--surface);
+  color: var(--ink);
+  border-color: var(--line-strong);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08);
+  font-weight: 600;
+}
+
+.v03-card {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  padding: 16px;
+  display: grid;
+  gap: 12px;
+}
+
+.v03-card-alt {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-alt);
+  padding: 14px;
+  display: grid;
+  gap: 10px;
+}
+
+.v03-split {
+  display: grid;
+  grid-template-columns: minmax(250px, 310px) minmax(0, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+
+.v03-two-col {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  align-items: start;
+}
+
+.v03-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.v03-item {
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface);
+  padding: 10px 12px;
+  display: grid;
+  gap: 6px;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.v03-item.selected {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--soft) 55%, var(--surface));
+}
+
+.v03-item.deleted {
+  opacity: 0.72;
+  border-style: dashed;
+}
+
+.v03-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+  background: var(--surface-alt);
+  color: var(--muted);
+  border: 1px solid var(--line);
+  font-variant-numeric: tabular-nums;
+}
+
+.v03-pill.accent {
+  background: var(--soft);
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 30%, var(--line));
+}
+
+.v03-pill.gold {
+  background: var(--gold-soft);
+  color: var(--gold-ink);
+  border-color: color-mix(in srgb, var(--gold) 36%, var(--line));
+}
+
+.v03-pill.crimson {
+  background: color-mix(in srgb, var(--danger-ink) 14%, var(--surface));
+  color: var(--danger-ink);
+  border-color: color-mix(in srgb, var(--danger-ink) 34%, var(--line));
+}
+
+/* Branch Indicator & Switcher */
+.branch-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 14px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--gold) 42%, var(--line));
+  background: color-mix(in srgb, var(--gold-soft) 68%, var(--surface));
+  color: var(--ink);
+  font-size: 13px;
+}
+
+.branch-banner strong {
+  color: var(--gold-ink);
+}
+
+.nav-branch-switch {
+  display: grid;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.nav-branch-switch[data-branch-fork="true"] {
+  border-color: color-mix(in srgb, var(--gold) 45%, var(--line));
+  background: color-mix(in srgb, var(--gold-soft) 50%, var(--surface));
+}
+
+.nav-branch-switch label {
+  font-size: 11px;
+  color: var(--muted);
+  margin: 0;
+}
+
+.nav-branch-switch select {
+  margin: 0;
+  padding: 6px 8px;
+  font-size: 13px;
+}
+
+/* F14 Historical Maps · Cartographer Time Table */
+.map-stage-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.55fr) minmax(270px, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+
+.map-canvas-frame {
+  position: relative;
+  width: 100%;
+  border-radius: 10px;
+  border: 1px solid var(--line-strong);
+  background:
+    linear-gradient(to right, color-mix(in srgb, var(--line) 55%, transparent) 1px, transparent 1px),
+    linear-gradient(to bottom, color-mix(in srgb, var(--line) 55%, transparent) 1px, transparent 1px),
+    var(--surface-alt);
+  background-size: 36px 36px;
+  overflow: hidden;
+  user-select: none;
+  cursor: crosshair;
+}
+
+.map-canvas-frame[data-readonly="true"] {
+  cursor: default;
+}
+
+.map-layer-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: fill;
+  pointer-events: none;
+}
+
+.map-empty-grid-hint {
+  position: absolute;
+  left: 12px;
+  bottom: 10px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  color: var(--muted);
+  background: color-mix(in srgb, var(--surface) 88%, transparent);
+  border: 1px solid var(--line);
+  pointer-events: none;
+}
+
+.map-pin {
+  position: absolute;
+  transform: translate(-50%, -100%);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: 999px 999px 999px 3px;
+  border: 1.5px solid var(--surface);
+  background: var(--accent-solid);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  max-width: 170px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.28);
+  cursor: pointer;
+  z-index: 3;
+  transition: transform 140ms ease, background-color 140ms ease;
+}
+
+.map-pin:hover,
+.map-pin[aria-pressed="true"] {
+  transform: translate(-50%, -110%) scale(1.06);
+  background: var(--gold);
+  color: #14120e;
+  z-index: 6;
+}
+
+.map-pin.draft-pin {
+  background: var(--danger-ink);
+  color: #fff;
+  pointer-events: none;
+  z-index: 5;
+}
+
+.map-coord-readout {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* F15 Worldlines, Snapshots & Diff */
+.branch-card {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  padding: 13px 15px;
+  display: grid;
+  gap: 8px;
+  border-left: 3px solid var(--line-strong);
+}
+
+.branch-card.main {
+  border-left-color: var(--accent);
+}
+
+.branch-card.active {
+  border-color: var(--accent);
+  border-left-width: 4px;
+  background: color-mix(in srgb, var(--soft) 42%, var(--surface));
+}
+
+.diff-columns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.diff-col {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px;
+  background: var(--surface);
+  display: grid;
+  gap: 8px;
+  align-content: start;
+}
+
+.diff-col.removed {
+  border-top: 3px solid var(--danger-ink);
+}
+
+.diff-col.added {
+  border-top: 3px solid var(--accent);
+}
+
+/* F16 Character Knowledge · Perspective Ledger */
+.knowledge-card {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  padding: 14px 16px;
+  display: grid;
+  gap: 8px;
+  border-left: 3px solid var(--line-strong);
+}
+
+.knowledge-card[data-attitude="believes"] {
+  border-left-color: var(--accent);
+}
+
+.knowledge-card[data-attitude="doubts"] {
+  border-left-color: var(--gold);
+}
+
+.knowledge-card[data-attitude="rejects"] {
+  border-left-color: var(--danger-ink);
+}
+
+.knowledge-claim {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.65;
+  color: var(--ink);
+  white-space: pre-wrap;
+  max-width: 72ch;
+}
+
+.knowledge-chain {
+  padding: 7px 11px;
+  border-radius: 8px;
+  background: var(--surface-alt);
+  border-left: 2px solid var(--gold);
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+/* F17 Novels · Manuscript Desk */
+.novel-desk {
+  display: grid;
+  grid-template-columns: minmax(250px, 310px) minmax(0, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+
+.outline-tree {
+  display: grid;
+  gap: 10px;
+}
+
+.outline-volume {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  padding: 10px;
+  display: grid;
+  gap: 8px;
+}
+
+.outline-chapter {
+  margin-left: 10px;
+  padding-left: 10px;
+  border-left: 2px solid var(--line);
+  display: grid;
+  gap: 6px;
+}
+
+.outline-scene-btn {
+  width: 100%;
+  justify-content: space-between;
+  text-align: left;
+  padding: 7px 10px;
+  border-radius: 7px;
+  font-size: 13px;
+}
+
+.outline-scene-btn[aria-current="true"] {
+  background: var(--soft);
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.manuscript-editor {
+  display: grid;
+  gap: 14px;
+}
+
+.manuscript-editor textarea.manuscript-body {
+  min-height: 360px;
+  line-height: 1.8;
+  font-size: 15px;
+  max-width: 76ch;
+}
+
+/* F18 Story Threads · Dual-Track Narrative Loom */
+.thread-track {
+  position: relative;
+  list-style: none;
+  margin: 0;
+  padding: 4px 0 4px 24px;
+  display: grid;
+  gap: 12px;
+}
+
+.thread-track::before {
+  content: "";
+  position: absolute;
+  left: 8px;
+  top: 12px;
+  bottom: 12px;
+  width: 2px;
+  background: linear-gradient(to bottom, var(--accent), var(--gold));
+  border-radius: 2px;
+}
+
+.thread-node-card {
+  position: relative;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  padding: 12px 14px;
+  display: grid;
+  gap: 7px;
+}
+
+.thread-node-card::before {
+  content: "";
+  position: absolute;
+  left: -21px;
+  top: 16px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--surface);
+  border: 2.5px solid var(--accent);
+}
+
+.thread-node-card[data-phase="turningPoint"]::before {
+  border-color: var(--gold);
+  background: var(--gold);
+}
+
+.thread-node-card[data-phase="plant"]::before {
+  border-color: var(--accent);
+}
+
+.thread-node-card[data-phase="payoff"]::before {
+  border-color: var(--danger-ink);
+  background: var(--danger-ink);
+}
+
+.thread-order-badge {
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+  color: var(--gold-ink);
+}
+
+/* Definition Manager & Import */
+.def-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface);
+}
+
+.import-box {
+  margin-top: 12px;
+  padding: 14px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 10px;
+  background: var(--surface-alt);
+  display: grid;
+  gap: 10px;
+}
+
+.reversal-box {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface-alt);
+  display: grid;
+  gap: 8px;
+}
+
+@media (max-width: 960px) {
+  .v03-split,
+  .v03-two-col,
+  .map-stage-layout,
+  .novel-desk,
+  .diff-columns {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 520px) {
+  .v03-card,
+  .v03-card-alt {
+    padding: 12px;
+  }
+  .v03-tabs {
+    width: 100%;
+  }
+  .v03-tabs button {
+    flex: 1 1 auto;
+    padding: 6px 10px;
+    font-size: 13px;
+  }
+}

@@ -1,0 +1,11 @@
+.backup-panel { margin-top: 26px; border-top: 1px solid var(--line); padding-top: 18px; overflow-wrap: anywhere; }
+.start + .backup-panel { margin-top: 0; border-top: none; padding-top: 4px; }
+.backup-panel summary { cursor: pointer; font-weight: 600; color: var(--accent); padding-block: 6px; }
+.backup-panel h3 { margin: 18px 0 8px; font-size: 15.5px; }
+.backup-panel p, .backup-entry small { font-size: 14px; line-height: 1.65; }
+.backup-entry { border-top: 1px solid var(--line); margin-top: 14px; padding-top: 14px; }
+.backup-entry small { display: block; }
+.backup-preview { background: var(--soft); border: 1px solid var(--accent-border); border-radius: 10px; padding: 14px; margin-top: 12px; }
+.backup-scope { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 12px; }
+.backup-panel a { color: var(--accent); font-weight: 600; display: inline-block; padding-block: 10px; }
+.backup-panel label { display: block; margin-block: 10px; }

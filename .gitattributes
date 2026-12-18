@@ -1,0 +1,2 @@
+# SQL migration checksums cover the exact file bytes on every platform.
+migrations/*.sql text eol=lf

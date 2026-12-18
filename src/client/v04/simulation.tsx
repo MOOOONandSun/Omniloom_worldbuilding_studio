@@ -1,0 +1,1246 @@
+import { useEffect, useMemo, useState } from 'react'
+import type { RevisionInfo } from '../../shared/history'
+import type { ProjectOverview, WorldCalendar } from '../../shared/projects'
+import { simulationLimits } from '../../shared/simulation'
+import type { ExecutionConfig, Program, SimulationScalar, Trace } from '../../shared/simulation'
+import { request, RequestError } from '../api'
+import { ConfirmDialog, distinguish } from '../guide'
+import type { ConfirmRequest } from '../guide'
+import type { Run } from '../main'
+import { CalendarDateInput, defaultPrecision } from '../time/date-input'
+import { RemoteStatus, timeText, useRemote } from '../history/common'
+import { fieldLabel } from '../v03/types'
+import type { WorldlineBranch } from '../v03/types'
+import { ProgramBuilder, ProgramSummary, RuleSetsManager } from './formula-editor'
+import {
+  blockerLabels, engineModeLabels, formatScalar, runStateLabels,
+} from './types'
+import type {
+  AcceptResult, ApprovalReview, BuiltinTemplate, ExperimentDetail, ExperimentSummary,
+  PageResult, ReproduceResult, RuleSetDetail, RuleSetSummary, RunDetail, RunOverview, V04Capabilities,
+} from './types'
+import './v04.css'
+
+type TopTab = 'sandbox' | 'rules'
+
+interface BindingDraft {
+  kind: 'fact' | 'parameter'
+  key: string
+  unit: string
+  entityId: string
+  fieldId: string
+  paramType: 'number' | 'text' | 'boolean'
+  paramValue: string
+}
+
+interface ManualEditDraft {
+  step: string
+  key: string
+  value: string
+}
+
+interface ManualEventDraft {
+  step: string
+  title: string
+  description: string
+}
+
+const varKeyRegex = /^[a-z][a-zA-Z0-9_]{0,23}$/
+
+function calendarUnitTicks(calendar: WorldCalendar): { label: string; ticks: number }[] {
+  const levels = calendar.levels
+  if (!levels.length) return [{ label: '1 刻', ticks: 1 }]
+  const scale = Math.max(1, calendar.baseTickScale || 1)
+  const sizes = new Array<number>(levels.length).fill(scale)
+  for (let i = levels.length - 2; i >= 0; i--) {
+    const level = levels[i]!
+    const child = levels[i + 1]!
+    sizes[i] = child.lengths?.length
+      ? child.lengths.reduce((sum, n) => sum + Math.max(1, n), 0) * (sizes[i + 2] ?? scale)
+      : Math.max(1, level.base) * sizes[i + 1]!
+  }
+  const units: { label: string; ticks: number }[] = []
+  for (let i = levels.length - 1; i >= 0; i--) {
+    const size = sizes[i]!
+    if (Number.isSafeInteger(size) && size >= 1 && size <= simulationLimits.stepTicks) {
+      units.push({ label: `1 ${levels[i]!.name}`, ticks: size })
+    }
+  }
+  return units.slice(-3).reverse()
+}
+
+function NumericTrajectoryChart({
+  trace, calendar, bindings,
+}: {
+  trace: Trace
+  calendar: WorldCalendar
+  bindings: ExperimentDetail['bindings']
+}) {
+  const numericInitial = trace.initial.filter((item): item is { key: string; value: number } => typeof item.value === 'number')
+  if (!numericInitial.length || !trace.timeline.length) return null
+
+  const series = numericInitial.slice(0, 5).map(init => {
+    const points: { step: number; tick: number; value: number }[] = [{ step: 0, tick: 0, value: init.value }]
+    let current = init.value
+    for (const row of trace.timeline) {
+      const changed = row.changes.find(c => c.key === init.key)
+      if (changed && typeof changed.after === 'number') current = changed.after
+      points.push({ step: row.step, tick: row.tick, value: current })
+    }
+    const unit = bindings.find(b => b.key === init.key)?.unit ?? ''
+    return { key: init.key, unit, points }
+  })
+
+  const allValues = series.flatMap(s => s.points.map(p => p.value))
+  let minVal = Math.min(...allValues)
+  let maxVal = Math.max(...allValues)
+  if (minVal === maxVal) { minVal -= 1; maxVal += 1 }
+  const maxStep = Math.max(1, ...series.flatMap(s => s.points.map(p => p.step)))
+
+  const W = 560
+  const H = 164
+  const padL = 48
+  const padR = 16
+  const padT = 14
+  const padB = 26
+  const plotW = W - padL - padR
+  const plotH = H - padT - padB
+
+  const xOf = (step: number) => padL + (step / maxStep) * plotW
+  const yOf = (val: number) => padT + plotH - ((val - minVal) / (maxVal - minVal)) * plotH
+  const colors = ['var(--accent)', 'var(--gold)', 'var(--danger-ink)', 'var(--accent-ink)', 'var(--muted)']
+
+  return <div className="sim-chart-box" aria-label="数值推演走势图">
+    <div className="wrap between">
+      <b>数值演化走势</b>
+      <small>步数 0 → {trace.executionSteps}（终点 {timeText(calendar, trace.endTick, calendar.levels.length - 1)}）</small>
+    </div>
+    <svg className="sim-chart-svg" viewBox={`0 0 ${W} ${H}`} role="img" aria-label="推演数值折线图">
+      {[0, 0.5, 1].map(ratio => {
+        const y = padT + plotH * ratio
+        const labelVal = maxVal - (maxVal - minVal) * ratio
+        return <g key={ratio}>
+          <line className="sim-chart-grid" x1={padL} y1={y} x2={W - padR} y2={y} />
+          <text className="sim-chart-axis" x={padL - 6} y={y + 4} textAnchor="end">
+            {Number.isInteger(labelVal) ? labelVal : labelVal.toFixed(1)}
+          </text>
+        </g>
+      })}
+      <text className="sim-chart-axis" x={padL} y={H - 6} textAnchor="start">起点</text>
+      <text className="sim-chart-axis" x={W - padR} y={H - 6} textAnchor="end">第 {maxStep} 步</text>
+      {series.map((s, idx) => {
+        const color = colors[idx % colors.length]!
+        const d = s.points.map((p, i) => `${i === 0 ? 'M' : 'L'}${xOf(p.step).toFixed(1)},${yOf(p.value).toFixed(1)}`).join(' ')
+        return <g key={s.key}>
+          <path d={d} fill="none" stroke={color} strokeWidth={2.2} strokeLinejoin="round" strokeLinecap="round" />
+          {s.points.map(p => (
+            <circle key={p.step} cx={xOf(p.step)} cy={yOf(p.value)} r={3.2} fill={color}>
+              <title>{`${s.key} 第 ${p.step} 步：${formatScalar(p.value, s.unit)}`}</title>
+            </circle>
+          ))}
+        </g>
+      })}
+    </svg>
+    <div className="sim-chart-legend">
+      {series.map((s, idx) => {
+        const first = s.points[0]!.value
+        const last = s.points[s.points.length - 1]!.value
+        return <span key={s.key}>
+          <i className="sim-legend-dot" style={{ background: colors[idx % colors.length] }} />
+          {s.key}: {formatScalar(first, s.unit)} → <b>{formatScalar(last, s.unit)}</b>
+        </span>
+      })}
+    </div>
+  </div>
+}
+
+export function SimulationView({
+  root, capabilities, capabilitiesReady = true, publicMode, branches, activeBranchId, overview, calendar, pro, readOnly,
+  initialExperimentId, onOpenEntity, onOpenEvent, onActiveExperimentChange, onDirtyChange, onWorldMutated, run,
+}: {
+  root: string
+  capabilities?: V04Capabilities
+  capabilitiesReady?: boolean
+  publicMode: boolean
+  branches: WorldlineBranch[]
+  activeBranchId: string
+  overview: ProjectOverview
+  calendar: WorldCalendar
+  pro: boolean
+  readOnly: boolean
+  initialExperimentId?: string
+  onOpenEntity: (id: string) => void
+  onOpenEvent: (id: string, branchId?: string | null) => void
+  onActiveExperimentChange?: (id?: string) => void
+  onDirtyChange?: (dirty: boolean) => void
+  onWorldMutated?: () => void
+  run: Run
+}) {
+  if (publicMode) {
+    return <section className="v03-card" aria-label="离线推演沙盒">
+      <h2>离线推演沙盒</h2>
+      <p>离线推演目前仅在本机工作台开放，公网测试模式下已禁用。</p>
+    </section>
+  }
+  if (!capabilitiesReady) {
+    return <section className="v03-card" aria-label="离线推演沙盒">
+      <h2>离线推演沙盒</h2>
+      <p role="status">正在检查推演服务…</p>
+    </section>
+  }
+  if (!capabilities) {
+    return <section className="v03-card" aria-label="离线推演沙盒">
+      <h2>离线推演沙盒</h2>
+      <p>当前服务未启用 V0.4 离线推演接口。</p>
+    </section>
+  }
+
+  return <SimulationWorkbench
+    root={root}
+    capabilities={capabilities}
+    branches={branches}
+    activeBranchId={activeBranchId}
+    overview={overview}
+    calendar={calendar}
+    pro={pro}
+    readOnly={readOnly}
+    initialExperimentId={initialExperimentId}
+    onOpenEntity={onOpenEntity}
+    onOpenEvent={onOpenEvent}
+    onActiveExperimentChange={onActiveExperimentChange}
+    onDirtyChange={onDirtyChange}
+    onWorldMutated={onWorldMutated}
+    run={run}
+  />
+}
+
+function SimulationWorkbench({
+  root, capabilities, branches, activeBranchId, overview, calendar, pro, readOnly,
+  initialExperimentId, onOpenEntity, onOpenEvent, onActiveExperimentChange, onDirtyChange, onWorldMutated, run,
+}: {
+  root: string
+  capabilities: V04Capabilities
+  branches: WorldlineBranch[]
+  activeBranchId: string
+  overview: ProjectOverview
+  calendar: WorldCalendar
+  pro: boolean
+  readOnly: boolean
+  initialExperimentId?: string
+  onOpenEntity: (id: string) => void
+  onOpenEvent: (id: string, branchId?: string | null) => void
+  onActiveExperimentChange?: (id?: string) => void
+  onDirtyChange?: (dirty: boolean) => void
+  onWorldMutated?: () => void
+  run: Run
+}) {
+  const [tab, setTab] = useState<TopTab>('sandbox')
+  const [refreshKey, setRefreshKey] = useState(0)
+  const [branchFilter, setBranchFilter] = useState<'all' | 'active'>('all')
+  const [expItems, setExpItems] = useState<ExperimentSummary[]>([])
+  const [expNextOffset, setExpNextOffset] = useState<number | null>(null)
+  const [expLoaded, setExpLoaded] = useState(false)
+  const [expError, setExpError] = useState('')
+  const [selectedExpId, setSelectedExpId] = useState(initialExperimentId ?? '')
+  const [selectedRunId, setSelectedRunId] = useState('')
+  const [confirmReq, setConfirmReq] = useState<ConfirmRequest>()
+
+  // Shared metadata
+  const templatesRemote = useRemote<BuiltinTemplate[]>(`${root}/v04/templates`, refreshKey)
+  const ruleSetsRemote = useRemote<PageResult<RuleSetSummary>>(`${root}/v04/rule-sets?limit=100&offset=0`, refreshKey)
+  const revisionsRemote = useRemote<RevisionInfo[]>(`${root}/revisions`, refreshKey)
+  const templates = templatesRemote.value ?? []
+  const ruleSets = ruleSetsRemote.value?.items ?? []
+
+  // New experiment form
+  const [creatingExp, setCreatingExp] = useState(false)
+  const [expTitle, setExpTitle] = useState('')
+  const [expNote, setExpNote] = useState('')
+  const [expBranchId, setExpBranchId] = useState(activeBranchId)
+  const [expBasisRev, setExpBasisRev] = useState('')
+  const [expStartDate, setExpStartDate] = useState<{ tick: number | null; precision: number; error?: string }>({
+    tick: 0, precision: defaultPrecision(calendar),
+  })
+  const [expStepTicks, setExpStepTicks] = useState(() => String(calendarUnitTicks(calendar)[0]?.ticks ?? 1))
+  const [expBindings, setExpBindings] = useState<BindingDraft[]>([])
+
+  // Run configuration form
+  const [runOpen, setRunOpen] = useState(false)
+  const [runMode, setRunMode] = useState<ExecutionConfig['mode']>('rules')
+  const [runSteps, setRunSteps] = useState('5')
+  const [runSeed, setRunSeed] = useState('0')
+  const [ruleSource, setRuleSource] = useState<'builtin' | 'saved' | 'inline'>('builtin')
+  const [builtinKey, setBuiltinKey] = useState('fixed-growth')
+  const [savedSetId, setSavedSetId] = useState('')
+  const [savedVerId, setSavedVerId] = useState('')
+  const [inlineProgram, setInlineProgram] = useState<Program>({ rules: [] })
+  const [manualEdits, setManualEdits] = useState<ManualEditDraft[]>([])
+  const [manualEvents, setManualEvents] = useState<ManualEventDraft[]>([])
+
+  // Reproduce & review states
+  const [repro, setRepro] = useState<ReproduceResult>()
+  const [reviewRefresh, setReviewRefresh] = useState(0)
+
+  const formDirty = (creatingExp && (!!expTitle.trim() || !!expNote.trim() || expBindings.length > 0))
+    || (runOpen && (manualEdits.length > 0 || manualEvents.length > 0 || (ruleSource === 'inline' && inlineProgram.rules.length > 0)))
+
+  useEffect(() => {
+    onDirtyChange?.(formDirty)
+    return () => onDirtyChange?.(false)
+  }, [formDirty])
+
+  useEffect(() => {
+    if (initialExperimentId) setSelectedExpId(initialExperimentId)
+  }, [initialExperimentId])
+
+  useEffect(() => {
+    if (!creatingExp) {
+      setExpBranchId(activeBranchId)
+      setExpBasisRev('')
+    }
+  }, [activeBranchId, creatingExp])
+
+  useEffect(() => {
+    if (!pro && ruleSource === 'inline' && inlineProgram.rules.length === 0) {
+      setRuleSource('builtin')
+    }
+  }, [pro, ruleSource, inlineProgram.rules.length])
+
+  // Load experiment list (paginated)
+  useEffect(() => {
+    let active = true
+    setExpError('')
+    const q = new URLSearchParams({ limit: '25', offset: '0' })
+    if (branchFilter === 'active') q.set('branchId', activeBranchId)
+    request<PageResult<ExperimentSummary>>(`${root}/v04/experiments?${q}`).then(
+      page => {
+        if (!active) return
+        setExpItems(page.items)
+        setExpNextOffset(page.nextOffset)
+        setExpLoaded(true)
+      },
+      err => {
+        if (!active) return
+        setExpError(err instanceof Error ? err.message : '读取实验列表失败')
+        setExpLoaded(true)
+      },
+    )
+    return () => { active = false }
+  }, [root, branchFilter, activeBranchId, refreshKey])
+
+  function loadMoreExperiments() {
+    if (expNextOffset === null) return
+    run(async () => {
+      const q = new URLSearchParams({ limit: '25', offset: String(expNextOffset) })
+      if (branchFilter === 'active') q.set('branchId', activeBranchId)
+      const page = await request<PageResult<ExperimentSummary>>(`${root}/v04/experiments?${q}`)
+      setExpItems(prev => [...prev, ...page.items])
+      setExpNextOffset(page.nextOffset)
+    })
+  }
+
+  const effectiveExpId = expItems.some(e => e.id === selectedExpId) ? selectedExpId : (expItems[0]?.id ?? '')
+  useEffect(() => {
+    if (!expLoaded) return
+    onActiveExperimentChange?.(effectiveExpId || undefined)
+  }, [expLoaded, effectiveExpId])
+
+  const expDetailRemote = useRemote<ExperimentDetail>(
+    effectiveExpId ? `${root}/v04/experiments/${effectiveExpId}` : '',
+    refreshKey,
+  )
+  const expDetail = expDetailRemote.value
+
+  const runsRemote = useRemote<PageResult<RunOverview>>(
+    effectiveExpId ? `${root}/v04/experiments/${effectiveExpId}/runs?limit=50&offset=0` : '',
+    refreshKey,
+  )
+  const runs = runsRemote.value?.items ?? []
+  const effectiveRunId = runs.some(r => r.id === selectedRunId) ? selectedRunId : (runs[0]?.id ?? '')
+
+  const runDetailRemote = useRemote<RunDetail>(
+    effectiveExpId && effectiveRunId ? `${root}/v04/experiments/${effectiveExpId}/runs/${effectiveRunId}` : '',
+    refreshKey,
+  )
+  const activeRun = runDetailRemote.value
+
+  const reviewRemote = useRemote<ApprovalReview>(
+    effectiveExpId && effectiveRunId ? `${root}/v04/experiments/${effectiveExpId}/runs/${effectiveRunId}/review` : '',
+    refreshKey + reviewRefresh,
+  )
+  const review = reviewRemote.value
+
+  // Fetch versions of selected saved rule set for run form
+  const effectiveSavedSetId = ruleSets.some(s => s.id === savedSetId) ? savedSetId : (ruleSets[0]?.id ?? '')
+  const savedSetDetail = useRemote<RuleSetDetail>(
+    ruleSource === 'saved' && effectiveSavedSetId ? `${root}/v04/rule-sets/${effectiveSavedSetId}?limit=50&offset=0` : '',
+    refreshKey,
+  )
+  const effectiveSavedVerId = savedSetDetail.value?.items.some(v => v.id === savedVerId)
+    ? savedVerId
+    : (savedSetDetail.value?.items[0]?.id ?? '')
+
+  useEffect(() => { setRepro(undefined) }, [effectiveRunId, effectiveExpId])
+
+  const activeEntities = useMemo(() => overview.entities.filter(e => !e.archivedAt), [overview.entities])
+  const unitShortcuts = useMemo(() => calendarUnitTicks(calendar), [calendar])
+  const branchName = (id: string) => branches.find(b => b.id === id)?.name ?? '未知世界线'
+
+  function eligibleFieldsForEntity(entityId: string) {
+    const ent = overview.entities.find(e => e.id === entityId)
+    if (!ent) return []
+    return overview.fields.filter(f =>
+      f.temporalMode === 'dynamic' &&
+      f.cardinality === 'single' &&
+      (f.valueKind === 'number' || f.valueKind === 'text' || f.valueKind === 'boolean') &&
+      ((f.owner.kind === 'type' && f.owner.id === ent.typeId) || (f.owner.kind === 'component' && ent.componentIds.includes(f.owner.id))),
+    )
+  }
+
+  function applyTemplatePreset(tpl: BuiltinTemplate) {
+    const firstEnt = activeEntities[0]?.id ?? ''
+    const firstField = firstEnt ? (eligibleFieldsForEntity(firstEnt)[0]?.id ?? '') : ''
+    const targetKeys = new Set(tpl.program.rules.map(r => r.set?.key).filter((k): k is string => !!k))
+    const ordered = [
+      ...tpl.variables.filter(v => targetKeys.has(v)),
+      ...tpl.variables.filter(v => !targetKeys.has(v)),
+    ]
+    const nextBindings: BindingDraft[] = ordered.map((v, idx) => ({
+      kind: idx === 0 && firstEnt && firstField ? 'fact' : 'parameter',
+      key: v,
+      unit: '',
+      entityId: idx === 0 ? firstEnt : '',
+      fieldId: idx === 0 ? firstField : '',
+      paramType: 'number',
+      paramValue: idx === 0 ? '10' : '2',
+    }))
+    setExpBindings(nextBindings)
+    if (!expTitle.trim()) setExpTitle(tpl.title + '实验')
+  }
+
+  function addBindingRow(kind: 'fact' | 'parameter') {
+    if (expBindings.length >= capabilities.limits.variables) return
+    const firstEnt = kind === 'fact' ? (activeEntities[0]?.id ?? '') : ''
+    const firstField = firstEnt ? (eligibleFieldsForEntity(firstEnt)[0]?.id ?? '') : ''
+    setExpBindings(prev => [...prev, {
+      kind,
+      key: kind === 'fact' ? 'value' : 'delta',
+      unit: '',
+      entityId: firstEnt,
+      fieldId: firstField,
+      paramType: 'number',
+      paramValue: '1',
+    }])
+  }
+
+  function submitExperiment() {
+    if (readOnly || !expTitle.trim() || expStartDate.tick === null || expStartDate.error) return
+    run(async () => {
+      const stepTicks = Math.trunc(Number(expStepTicks))
+      if (!expStepTicks.trim() || !Number.isSafeInteger(stepTicks) || stepTicks < 1 || stepTicks > capabilities.limits.stepTicks) {
+        throw Error(`每步跨越刻度数须为 1 至 ${capabilities.limits.stepTicks} 之间的整数。`)
+      }
+      const bindings = expBindings.map(row => {
+        const key = row.key.trim()
+        if (!varKeyRegex.test(key)) throw Error(`变量名「${key || '空'}」须以小写英文字母开头，仅含字母、数字或下划线。`)
+        if (row.kind === 'fact') {
+          if (!row.entityId || !row.fieldId) throw Error(`变量「${key}」请选择目标资料与单值动态属性。`)
+          return { kind: 'fact' as const, key, unit: row.unit.trim(), entityId: row.entityId, fieldId: row.fieldId }
+        }
+        let value: SimulationScalar
+        if (row.paramType === 'boolean') value = row.paramValue === 'true'
+        else if (row.paramType === 'text') value = row.paramValue
+        else {
+          const n = Number(row.paramValue)
+          if (!row.paramValue.trim() || !Number.isFinite(n)) throw Error(`参数「${key}」请填写有效数字。`)
+          value = n
+        }
+        return { kind: 'parameter' as const, key, unit: row.unit.trim(), value }
+      })
+      const payload: Record<string, unknown> = {
+        title: expTitle.trim(),
+        note: expNote.trim(),
+        branchId: expBranchId || activeBranchId,
+        startTick: expStartDate.tick,
+        stepTicks,
+        bindings,
+      }
+      if (pro && expBasisRev) payload.basisRevision = Number(expBasisRev)
+      const created = await request<ExperimentDetail>(`${root}/v04/experiments`, 'POST', payload)
+      setCreatingExp(false)
+      setExpTitle('')
+      setExpNote('')
+      setExpBindings([])
+      setSelectedExpId(created.id)
+      setSelectedRunId('')
+      setRunOpen(true)
+      setRefreshKey(k => k + 1)
+    }, '推演实验已创建并冻结初始状态')
+  }
+
+  function parseManualScalar(key: string, raw: string): SimulationScalar {
+    const binding = expDetail?.bindings.find(b => b.key === key)
+    if (!binding) throw Error(`未知变量：${key}`)
+    if (typeof binding.value === 'boolean') return raw === 'true'
+    if (typeof binding.value === 'string') return raw
+    const n = Number(raw)
+    if (!raw.trim() || !Number.isFinite(n)) throw Error(`变量「${key}」需要有效数值。`)
+    return n
+  }
+
+  function submitRun() {
+    if (readOnly || !expDetail) return
+    const steps = Math.max(1, Math.min(capabilities.limits.steps, Math.trunc(Number(runSteps) || 1)))
+    const seedVal = Math.max(0, Math.min(0xffffffff, Math.trunc(Number(runSeed) || 0)))
+    run(async () => {
+      const manual = runMode === 'rules' ? [] : manualEdits.map(m => ({
+        step: Math.max(1, Math.min(steps, Math.trunc(Number(m.step) || 1))),
+        key: m.key,
+        value: parseManualScalar(m.key, m.value),
+      }))
+      const events = runMode === 'rules' ? [] : manualEvents
+        .filter(ev => ev.title.trim())
+        .map(ev => ({
+          step: Math.max(1, Math.min(steps, Math.trunc(Number(ev.step) || 1))),
+          title: ev.title.trim(),
+          description: ev.description.trim(),
+        }))
+      const payload: Record<string, unknown> = {
+        mode: runMode,
+        steps,
+        seed: seedVal,
+        manual,
+        events,
+      }
+      if (runMode !== 'manual') {
+        if (ruleSource === 'builtin') {
+          payload.template = { kind: 'builtin', key: builtinKey }
+        } else if (ruleSource === 'saved') {
+          if (!effectiveSavedVerId) throw Error('请先在「规则与模板库」中保存一个规则集，或切换为内置模板。')
+          payload.template = { kind: 'saved', ruleVersionId: effectiveSavedVerId }
+        } else {
+          if (!inlineProgram.rules.length) throw Error('内联规则至少需要添加一条规则。')
+          payload.program = inlineProgram
+        }
+      }
+      const created = await request<RunDetail>(`${root}/v04/experiments/${expDetail.id}/runs`, 'POST', payload)
+      setSelectedRunId(created.id)
+      setRunOpen(false)
+      setManualEdits([])
+      setManualEvents([])
+      setRefreshKey(k => k + 1)
+    }, '离线推演已完成，结果仅保存在沙盒中等待审阅')
+  }
+
+  function runReproduce() {
+    if (!expDetail || !activeRun) return
+    run(async () => {
+      const res = await request<ReproduceResult>(`${root}/v04/experiments/${expDetail.id}/runs/${activeRun.id}/reproduce`)
+      setRepro(res)
+    }, '已完成确定性复算校验')
+  }
+
+  function confirmAccept() {
+    if (readOnly || !expDetail || !activeRun || !review || !review.token || review.blockers.length > 0) return
+    const writableChanges = review.changes.filter(c => !c.sandboxOnly).length
+    setConfirmReq({
+      title: '确认采纳推演结果',
+      message: `将把 ${writableChanges} 条事实变化与 ${review.events.length} 个事件写入世界线「${branchName(review.branchId)}」（追加新修订，不会覆盖旧历史）。确认采纳吗？`,
+      confirmLabel: '确认采纳写入',
+      cancelLabel: '继续审阅',
+      onConfirm: () => run(async () => {
+        try {
+          await request<AcceptResult>(`${root}/v04/experiments/${expDetail.id}/runs/${activeRun.id}/accept`, 'POST', {
+            expectedRevision: review.latestRevision,
+            token: review.token!,
+          })
+          setRefreshKey(k => k + 1)
+          setReviewRefresh(n => n + 1)
+          onWorldMutated?.()
+        } catch (err) {
+          if (err instanceof RequestError && (err.code === 'SIM_APPROVAL_STALE' || err.code === 'SIM_APPROVAL_BLOCKED' || err.code === 'SIM_RUN_CLOSED')) {
+            setRefreshKey(k => k + 1)
+            setReviewRefresh(n => n + 1)
+          }
+          throw err
+        }
+      }, '已采纳推演结果并写入目标世界线'),
+    })
+  }
+
+  function confirmDiscard() {
+    if (readOnly || !expDetail || !activeRun || activeRun.state !== 'pending') return
+    setConfirmReq({
+      title: '放弃本次推演运行',
+      message: '放弃后不会向世界线写入任何事实或事件，运行记录仍会保留以供复算查阅。确认放弃吗？',
+      confirmLabel: '确认放弃',
+      cancelLabel: '取消',
+      onConfirm: () => run(async () => {
+        await request<RunDetail>(`${root}/v04/experiments/${expDetail.id}/runs/${activeRun.id}/discard`, 'POST', {})
+        setRefreshKey(k => k + 1)
+        setReviewRefresh(n => n + 1)
+      }, '已放弃本次运行，世界历史未作改动'),
+    })
+  }
+
+  const bindingByKey = useMemo(() => new Map((expDetail?.bindings ?? []).map(b => [b.key, b])), [expDetail])
+  const numericBindingKeys = useMemo(
+    () => (expDetail?.bindings ?? []).filter(b => typeof b.value === 'number').map(b => b.key),
+    [expDetail],
+  )
+
+  return <section className="sim-shell" aria-label="离线推演沙盒">
+    <div className="sim-sandbox-banner">
+      <span>
+        当前工作台世界线：<strong>{branchName(activeBranchId)}</strong> · 推演在独立沙盒内运行，只有你明确点击「采纳」才会写入对应世界线。
+      </span>
+      <div className="v03-tabs" role="tablist" aria-label="推演分区">
+        <button type="button" role="tab" aria-selected={tab === 'sandbox'} onClick={() => setTab('sandbox')}>
+          沙盒实验（{expItems.length}）
+        </button>
+        <button type="button" role="tab" aria-selected={tab === 'rules'} onClick={() => setTab('rules')}>
+          规则与模板库（{templates.length + ruleSets.length}）
+        </button>
+      </div>
+    </div>
+
+    {tab === 'rules' && (
+      <RuleSetsManager
+        root={root}
+        pro={pro}
+        readOnly={readOnly}
+        templates={templates}
+        onRuleSetsChanged={() => setRefreshKey(k => k + 1)}
+        run={run}
+      />
+    )}
+
+    {tab === 'sandbox' && <>
+      <div className="v03-card">
+        <div className="wrap between">
+          <div className="v03-tabs" role="group" aria-label="实验列表筛选">
+            <button type="button" aria-pressed={branchFilter === 'all'} onClick={() => setBranchFilter('all')}>全部世界线</button>
+            <button type="button" aria-pressed={branchFilter === 'active'} onClick={() => setBranchFilter('active')}>仅当前线（{branchName(activeBranchId)}）</button>
+          </div>
+          {!readOnly && (
+            <button type="button" className="primary" onClick={() => setCreatingExp(v => !v)}>
+              {creatingExp ? '收起新建' : '＋ 新建推演实验'}
+            </button>
+          )}
+        </div>
+
+        {creatingExp && !readOnly && <div className="v03-card-alt" aria-label="创建推演实验">
+          <h3>创建新推演实验（冻结初始状态）</h3>
+          <div className="pair">
+            <label>实验名称
+              <input maxLength={120} placeholder="例如：银港补给推演、粮草消耗测算" value={expTitle} onChange={e => setExpTitle(e.target.value)} />
+            </label>
+            <label>目标世界线
+              <select value={expBranchId} onChange={e => { setExpBranchId(e.target.value); setExpBasisRev('') }}>
+                {branches.map(b => <option key={b.id} value={b.id}>{b.name}{b.isMain ? '（主线）' : ''}</option>)}
+              </select>
+            </label>
+          </div>
+          <label>实验备注（可选）
+            <textarea rows={2} maxLength={4000} value={expNote} onChange={e => setExpNote(e.target.value)} />
+          </label>
+          <div className="pair">
+            <CalendarDateInput
+              calendar={calendar}
+              pro={pro}
+              compact
+              label="推演起点世界时间"
+              tick={expStartDate.tick}
+              precision={expStartDate.precision}
+              onChange={setExpStartDate}
+            />
+            <div>
+              <label>每步跨越刻度数（1–{capabilities.limits.stepTicks}）
+                <input type="number" min={1} max={capabilities.limits.stepTicks} value={expStepTicks} onChange={e => setExpStepTicks(e.target.value)} />
+              </label>
+              <div className="wrap" style={{ marginTop: 4 }}>
+                {unitShortcuts.map(u => (
+                  <button key={u.label} type="button" className="quiet" onClick={() => setExpStepTicks(String(u.ticks))}>
+                    设为 {u.label}（{u.ticks} 刻）
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+          {pro && (() => {
+            const minRev = branches.find(b => b.id === expBranchId)?.createdRevision ?? 0
+            return <label>基线创作修订（默认当前最新）
+              <select value={expBasisRev} onChange={e => setExpBasisRev(e.target.value)}>
+                <option value="">使用最新修订</option>
+                {(revisionsRemote.value ?? []).filter(r => r.revision >= minRev).map(r => (
+                  <option key={r.revision} value={r.revision}>修订 {r.revision} · {r.reason}</option>
+                ))}
+              </select>
+            </label>
+          })()}
+
+          <div className="v03-card">
+            <div className="wrap between">
+              <b>冻结变量绑定（{expBindings.length} / {capabilities.limits.variables}）</b>
+              <div className="wrap">
+                {templates.map(tpl => (
+                  <button key={tpl.key} type="button" className="quiet" onClick={() => applyTemplatePreset(tpl)}>
+                    套用「{tpl.title}」变量
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {expBindings.length ? <ul className="v03-list">
+              {expBindings.map((row, idx) => {
+                const fieldsForEnt = row.kind === 'fact' ? eligibleFieldsForEntity(row.entityId) : []
+                const updateRow = (patch: Partial<BindingDraft>) =>
+                  setExpBindings(prev => prev.map((item, i) => i === idx ? { ...item, ...patch } : item))
+                return <li key={idx} className="sim-rule-card">
+                  <div className="wrap between">
+                    <span className={'v03-pill ' + (row.kind === 'fact' ? 'accent' : 'gold')}>
+                      {row.kind === 'fact' ? '绑定资料事实（可回写世界线）' : '沙盒临时参数（不写入世界）'}
+                    </span>
+                    <button type="button" className="quiet" onClick={() => setExpBindings(prev => prev.filter((_, i) => i !== idx))}>移除</button>
+                  </div>
+                  <div className="sim-row-edit">
+                    <label>变量名（英文开头）
+                      <input maxLength={24} placeholder="value" value={row.key} onChange={e => updateRow({ key: e.target.value })} />
+                    </label>
+                    <label>单位标签（可选）
+                      <input maxLength={24} placeholder="例如 箱、人" value={row.unit} onChange={e => updateRow({ unit: e.target.value })} />
+                    </label>
+                    {row.kind === 'fact' ? <>
+                      <label>目标资料
+                        <select value={row.entityId} onChange={e => {
+                          const nextEnt = e.target.value
+                          const nextFields = eligibleFieldsForEntity(nextEnt)
+                          updateRow({ entityId: nextEnt, fieldId: nextFields[0]?.id ?? '' })
+                        }}>
+                          <option value="">选择资料</option>
+                          {activeEntities.map(ent => (
+                            <option key={ent.id} value={ent.id}>{distinguish(overview.entities, ent.id)}</option>
+                          ))}
+                        </select>
+                      </label>
+                      <label>单值动态属性
+                        <select value={row.fieldId} disabled={!row.entityId} onChange={e => updateRow({ fieldId: e.target.value })}>
+                          <option value="">{fieldsForEnt.length ? '选择属性' : '无可用单值动态属性'}</option>
+                          {fieldsForEnt.map(fd => (
+                            <option key={fd.id} value={fd.id}>{fieldLabel(fd)}</option>
+                          ))}
+                        </select>
+                      </label>
+                    </> : <>
+                      <label>参数类型
+                        <select value={row.paramType} onChange={e => {
+                          const t = e.target.value as BindingDraft['paramType']
+                          updateRow({ paramType: t, paramValue: t === 'boolean' ? 'true' : t === 'number' ? '1' : '' })
+                        }}>
+                          <option value="number">数值</option>
+                          <option value="text">文字</option>
+                          <option value="boolean">开关</option>
+                        </select>
+                      </label>
+                      {row.paramType === 'boolean' ? (
+                        <label>初始值
+                          <select value={row.paramValue} onChange={e => updateRow({ paramValue: e.target.value })}>
+                            <option value="true">是</option>
+                            <option value="false">否</option>
+                          </select>
+                        </label>
+                      ) : (
+                        <label>初始值
+                          <input
+                            type={row.paramType === 'number' ? 'number' : 'text'}
+                            step="any"
+                            maxLength={500}
+                            value={row.paramValue}
+                            onChange={e => updateRow({ paramValue: e.target.value })}
+                          />
+                        </label>
+                      )}
+                    </>}
+                  </div>
+                </li>
+              })}
+            </ul> : <p>可点击上方快捷套用模板变量，或下方手动添加「资料事实」与「沙盒参数」。</p>}
+
+            <div className="wrap">
+              <button type="button" onClick={() => addBindingRow('fact')}>＋ 绑定资料事实</button>
+              <button type="button" onClick={() => addBindingRow('parameter')}>＋ 添加沙盒参数</button>
+            </div>
+          </div>
+
+          <div className="wrap">
+            <button
+              type="button"
+              className="primary"
+              disabled={!expTitle.trim() || expStartDate.tick === null || !!expStartDate.error}
+              onClick={submitExperiment}
+            >冻结基线并创建实验</button>
+            <button type="button" onClick={() => setCreatingExp(false)}>取消</button>
+          </div>
+        </div>}
+      </div>
+
+      <div className="sim-split">
+        <section className="v03-card" aria-label="实验列表">
+          <h3>推演实验（{expItems.length}）</h3>
+          {expError && <p role="alert" className="warning">{expError}</p>}
+          {!expLoaded ? <p role="status">正在读取…</p> : expItems.length ? <>
+            <ul className="v03-list">
+              {expItems.map(item => (
+                <li key={item.id} className={'v03-item' + (effectiveExpId === item.id ? ' selected' : '')}>
+                  <button
+                    type="button"
+                    className="quiet"
+                    style={{ textAlign: 'left', padding: 0 }}
+                    onClick={() => { setSelectedExpId(item.id); setSelectedRunId('') }}
+                  >
+                    <b>{item.title}</b>
+                  </button>
+                  <div className="wrap">
+                    <span className="v03-pill accent">{branchName(item.branchId)}</span>
+                    <span className="v03-pill">步长 {item.stepTicks}</span>
+                  </div>
+                  <small>起点 {timeText(calendar, item.startTick, calendar.levels.length - 1)} · 基线修订 {item.basisRevision}</small>
+                </li>
+              ))}
+            </ul>
+            {expNextOffset !== null && (
+              <button type="button" onClick={loadMoreExperiments}>加载更多实验</button>
+            )}
+          </> : <p>尚未创建推演实验。点击右上角「新建推演实验」冻结初始状态并开始推演。</p>}
+        </section>
+
+        <section className="v03-shell" aria-label="实验详情与推演结果">
+          {!effectiveExpId ? (
+            <div className="v03-card"><p>在左侧选择一个推演实验，或新建一个实验开始试算。</p></div>
+          ) : <>
+            <RemoteStatus error={expDetailRemote.error} ready={!!expDetail} retry={expDetailRemote.refresh} />
+            {expDetail && <>
+              <div className="v03-card">
+                <div className="wrap between">
+                  <div>
+                    <h2 style={{ margin: 0 }}>{expDetail.title}</h2>
+                    <small>
+                      世界线：{branchName(expDetail.branchId)} · 起点 {timeText(calendar, expDetail.startTick, calendar.levels.length - 1)} · 每步 {expDetail.stepTicks} 刻 · 基线修订 {expDetail.basisRevision}
+                    </small>
+                    {expDetail.note && <p style={{ margin: '6px 0 0' }}>{expDetail.note}</p>}
+                  </div>
+                  {!readOnly && (
+                    <button type="button" className="primary" onClick={() => setRunOpen(v => !v)}>
+                      {runOpen ? '收起运行配置' : '▶ 启动新推演'}
+                    </button>
+                  )}
+                </div>
+
+                {expDetail.bindings.length > 0 ? (
+                  <div className="sim-bindings-grid" aria-label="冻结变量">
+                    {expDetail.bindings.map(b => {
+                      const fd = b.fieldId ? overview.fields.find(f => f.id === b.fieldId) : undefined
+                      return <div key={b.id} className="sim-binding-tile" data-kind={b.kind}>
+                        <div className="wrap between">
+                          <span className="sim-binding-key">{b.key}</span>
+                          <span className={'v03-pill ' + (b.kind === 'fact' ? 'accent' : 'gold')}>
+                            {b.kind === 'fact' ? '正史事实' : '沙盒参数'}
+                          </span>
+                        </div>
+                        <span className="sim-binding-val">{formatScalar(b.value, b.unit)}</span>
+                        {b.kind === 'fact' && b.entityId && (
+                          <button type="button" className="quiet link-item" style={{ padding: 0, justifyContent: 'flex-start' }} onClick={() => onOpenEntity(b.entityId!)}>
+                            {distinguish(overview.entities, b.entityId)} · {fd ? fieldLabel(fd) : '属性'}
+                          </button>
+                        )}
+                      </div>
+                    })}
+                  </div>
+                ) : <small>该实验未绑定变量，仅可用于安排事件推演。</small>}
+
+                {runOpen && !readOnly && <div className="v03-card-alt" aria-label="配置新推演运行">
+                  <h3>配置并运行推演</h3>
+                  <div className="sim-row-edit">
+                    <label>推演模式
+                      <select value={runMode} onChange={e => setRunMode(e.target.value as ExecutionConfig['mode'])}>
+                        <option value="rules">规则推演（按模板或公式自动步进）</option>
+                        <option value="manual">手动推演（逐步手工指定变更与事件）</option>
+                        <option value="mixed">混合推演（先应用手动变更再跑规则）</option>
+                      </select>
+                    </label>
+                    <label>推演步数（1–{capabilities.limits.steps}）
+                      <input type="number" min={1} max={capabilities.limits.steps} value={runSteps} onChange={e => setRunSteps(e.target.value)} />
+                    </label>
+                    <label>固定随机种子（0–4294967295）
+                      <div className="wrap">
+                        <input type="number" min={0} max={0xffffffff} value={runSeed} onChange={e => setRunSeed(e.target.value)} style={{ flex: 1 }} />
+                        <button type="button" className="quiet" onClick={() => setRunSeed(String(Math.floor(Math.random() * 100000)))}>随机</button>
+                      </div>
+                    </label>
+                  </div>
+
+                  {runMode !== 'manual' && <div className="v03-card">
+                    <div className="wrap between">
+                      <b>规则来源</b>
+                      <div className="v03-tabs" role="group" aria-label="规则来源选择">
+                        <button type="button" aria-pressed={ruleSource === 'builtin'} onClick={() => setRuleSource('builtin')}>内置模板</button>
+                        <button type="button" aria-pressed={ruleSource === 'saved'} onClick={() => setRuleSource('saved')}>已保存规则集</button>
+                        {pro && <button type="button" aria-pressed={ruleSource === 'inline'} onClick={() => setRuleSource('inline')}>自定义公式</button>}
+                      </div>
+                    </div>
+
+                    {ruleSource === 'builtin' && <>
+                      <label>选择内置数值模板
+                        <select value={builtinKey} onChange={e => setBuiltinKey(e.target.value)}>
+                          {templates.map(t => (
+                            <option key={t.key} value={t.key}>{t.title}（变量：{t.variables.join(', ')}）</option>
+                          ))}
+                        </select>
+                      </label>
+                      {templates.find(t => t.key === builtinKey) && (
+                        <small>{templates.find(t => t.key === builtinKey)!.summary}</small>
+                      )}
+                    </>}
+
+                    {ruleSource === 'saved' && (ruleSets.length ? <div className="pair">
+                      <label>选择规则集
+                        <select value={effectiveSavedSetId} onChange={e => { setSavedSetId(e.target.value); setSavedVerId('') }}>
+                          {ruleSets.map(s => <option key={s.id} value={s.id}>{s.name}（最新 v{s.latestVersion}）</option>)}
+                        </select>
+                      </label>
+                      <label>规则版本
+                        <select value={effectiveSavedVerId} onChange={e => setSavedVerId(e.target.value)}>
+                          {(savedSetDetail.value?.items ?? []).map(v => <option key={v.id} value={v.id}>v{v.version}</option>)}
+                        </select>
+                      </label>
+                    </div> : <p>尚未保存规则集，请先到「规则与模板库」创建，或改用内置模板。</p>)}
+
+                    {ruleSource === 'inline' && (pro ? (
+                      <ProgramBuilder
+                        program={inlineProgram}
+                        variables={numericBindingKeys}
+                        onChange={setInlineProgram}
+                      />
+                    ) : (
+                      <div className="v03-card-alt">
+                        <small>当前保留了专业模式配置的自定义规则（可点击上方切换为内置模板，或切回专业模式编辑）：</small>
+                        <ProgramSummary program={inlineProgram} />
+                      </div>
+                    ))}
+                  </div>}
+
+                  {runMode !== 'rules' && <div className="v03-shell">
+                    <div className="v03-card">
+                      <div className="wrap between">
+                        <b>手动变量变更（{manualEdits.length}）</b>
+                        <button
+                          type="button"
+                          disabled={!expDetail.bindings.length || manualEdits.length >= capabilities.limits.edits}
+                          onClick={() => {
+                            const first = expDetail.bindings[0]
+                            if (!first) return
+                            setManualEdits(prev => [...prev, {
+                              step: '1',
+                              key: first.key,
+                              value: typeof first.value === 'boolean' ? String(first.value) : String(first.value),
+                            }])
+                          }}
+                        >＋ 添加变更</button>
+                      </div>
+                      {manualEdits.map((row, idx) => {
+                        const targetBinding = bindingByKey.get(row.key)
+                        const update = (patch: Partial<ManualEditDraft>) =>
+                          setManualEdits(prev => prev.map((it, i) => i === idx ? { ...it, ...patch } : it))
+                        return <div key={idx} className="sim-rule-card">
+                          <div className="sim-row-edit">
+                            <label>步数<input type="number" min={1} max={Number(runSteps) || 100} value={row.step} onChange={e => update({ step: e.target.value })} /></label>
+                            <label>变量
+                              <select value={row.key} onChange={e => {
+                                const k = e.target.value
+                                const b = bindingByKey.get(k)
+                                update({ key: k, value: b ? String(b.value) : '' })
+                              }}>
+                                {expDetail.bindings.map(b => <option key={b.key} value={b.key}>{b.key}</option>)}
+                              </select>
+                            </label>
+                            {typeof targetBinding?.value === 'boolean' ? (
+                              <label>新值
+                                <select value={row.value} onChange={e => update({ value: e.target.value })}>
+                                  <option value="true">是</option>
+                                  <option value="false">否</option>
+                                </select>
+                              </label>
+                            ) : (
+                              <label>新值
+                                <input
+                                  type={typeof targetBinding?.value === 'number' ? 'number' : 'text'}
+                                  step="any"
+                                  maxLength={typeof targetBinding?.value === 'string' ? 500 : undefined}
+                                  value={row.value}
+                                  onChange={e => update({ value: e.target.value })}
+                                />
+                              </label>
+                            )}
+                            <button type="button" className="quiet" onClick={() => setManualEdits(prev => prev.filter((_, i) => i !== idx))}>移除</button>
+                          </div>
+                        </div>
+                      })}
+                    </div>
+
+                    <div className="v03-card">
+                      <div className="wrap between">
+                        <b>预设实验事件（{manualEvents.length}）</b>
+                        <button
+                          type="button"
+                          disabled={manualEvents.length >= capabilities.limits.events}
+                          onClick={() => setManualEvents(prev => [...prev, { step: '1', title: '', description: '' }])}
+                        >＋ 添加事件</button>
+                      </div>
+                      {manualEvents.map((ev, idx) => {
+                        const update = (patch: Partial<ManualEventDraft>) =>
+                          setManualEvents(prev => prev.map((it, i) => i === idx ? { ...it, ...patch } : it))
+                        return <div key={idx} className="sim-rule-card">
+                          <div className="sim-row-edit">
+                            <label>步数<input type="number" min={1} max={Number(runSteps) || 100} value={ev.step} onChange={e => update({ step: e.target.value })} /></label>
+                            <label>事件标题<input maxLength={120} placeholder="例如：商船抵港" value={ev.title} onChange={e => update({ title: e.target.value })} /></label>
+                            <button type="button" className="quiet" onClick={() => setManualEvents(prev => prev.filter((_, i) => i !== idx))}>移除</button>
+                          </div>
+                          <label>说明<input maxLength={4000} value={ev.description} onChange={e => update({ description: e.target.value })} /></label>
+                        </div>
+                      })}
+                    </div>
+                  </div>}
+
+                  <div className="wrap">
+                    <button type="button" className="primary" onClick={submitRun}>开始离线推演</button>
+                    <button type="button" onClick={() => setRunOpen(false)}>取消</button>
+                  </div>
+                </div>}
+              </div>
+
+              <div className="v03-card" aria-label="运行记录列表">
+                <h3>运行记录（{runs.length}）</h3>
+                <RemoteStatus error={runsRemote.error} ready={!!runsRemote.value} retry={runsRemote.refresh} />
+                {runs.length ? (
+                  <div className="wrap">
+                    {runs.map(r => (
+                      <button
+                        key={r.id}
+                        type="button"
+                        className={'sim-run-card' + (effectiveRunId === r.id ? ' selected' : '')}
+                        data-state={r.state}
+                        aria-pressed={effectiveRunId === r.id}
+                        onClick={() => setSelectedRunId(r.id)}
+                      >
+                        <div className="wrap">
+                          <span className={'v03-pill ' + (r.state === 'accepted' ? 'accent' : r.state === 'pending' ? 'gold' : '')}>
+                            {runStateLabels[r.state]}
+                          </span>
+                          <small>{new Date(r.createdAt).toLocaleString('zh-CN')}</small>
+                        </div>
+                        <small>
+                          {r.builtinKey ? `模板 ${r.builtinKey}` : r.ruleVersionId ? '已存规则集' : '手动/内联'}
+                          {r.acceptedRevision !== null ? ` · 写入修订 ${r.acceptedRevision}` : ''}
+                        </small>
+                      </button>
+                    ))}
+                  </div>
+                ) : runsRemote.value && <p>尚无运行记录，点击上方「启动新推演」开始第一次试算。</p>}
+              </div>
+
+              {activeRun && <div className="v03-card" aria-label="运行详情与差异审批">
+                <div className="wrap between">
+                  <div className="wrap">
+                    <h3 style={{ margin: 0 }}>运行详情</h3>
+                    <span className={'v03-pill ' + (activeRun.state === 'accepted' ? 'accent' : activeRun.state === 'pending' ? 'gold' : '')}>
+                      {runStateLabels[activeRun.state]}
+                    </span>
+                    <span className="v03-pill">{engineModeLabels[activeRun.config.mode]}</span>
+                    <span className="v03-pill">种子 {activeRun.config.seed}</span>
+                    <span className="v03-pill">执行 {activeRun.trace.executionSteps} / {activeRun.config.steps} 步</span>
+                  </div>
+                  <div className="wrap">
+                    <button type="button" onClick={runReproduce}>复算校验</button>
+                    <button type="button" className="quiet" onClick={() => setReviewRefresh(n => n + 1)}>刷新差异预览</button>
+                  </div>
+                </div>
+
+                {pro && <div className="wrap" style={{ fontSize: 12.5, color: 'var(--muted)' }}>
+                  <span>引擎 v{activeRun.engineVersion}</span>
+                  <span>终止原因：{activeRun.trace.endReason === 'condition' ? '命中停止条件' : '完成全部步数'}</span>
+                  <span className="sim-fingerprint">指纹 {activeRun.fingerprint.slice(0, 16)}…</span>
+                </div>}
+
+                {repro && <div className="wrap" role="status">
+                  <span className={'v03-pill ' + (repro.matches ? 'accent' : 'crimson')}>
+                    {repro.matches ? '确定性复算完全一致' : '复算结果与存储指纹不一致'}
+                  </span>
+                  <span className="sim-fingerprint">{repro.fingerprint.slice(0, 20)}…</span>
+                </div>}
+
+                {activeRun.program.rules.length > 0 && (
+                  <details>
+                    <summary>查看本次运行使用的规则（{activeRun.program.rules.length} 条）</summary>
+                    <div style={{ marginTop: 8 }}>
+                      <ProgramSummary program={activeRun.program} />
+                    </div>
+                  </details>
+                )}
+
+                <NumericTrajectoryChart trace={activeRun.trace} calendar={calendar} bindings={expDetail.bindings} />
+
+                <div>
+                  <h4>逐步推演轨迹（{activeRun.trace.timeline.length} 个变化步）</h4>
+                  {activeRun.trace.timeline.length ? (
+                    <ol className="sim-step-list">
+                      {activeRun.trace.timeline.map(step => (
+                        <li key={step.step} className="sim-step-item" data-has-events={step.events.length > 0}>
+                          <div className="wrap between">
+                            <b>第 {step.step} 步 · {timeText(calendar, step.tick, calendar.levels.length - 1)}</b>
+                            <small>刻度 {step.tick}</small>
+                          </div>
+                          {step.changes.map(ch => {
+                            const unit = bindingByKey.get(ch.key)?.unit ?? ''
+                            return <div key={ch.key}>
+                              <span className="sim-binding-key">{ch.key}</span>：{formatScalar(ch.before, unit)} → <b>{formatScalar(ch.after, unit)}</b>
+                            </div>
+                          })}
+                          {step.events.map((ev, i) => (
+                            <div key={i} className="wrap">
+                              <span className="v03-pill gold">事件</span>
+                              <b>{ev.title}</b>
+                              {ev.rule && <small>（来自规则「{ev.rule}」）</small>}
+                              {ev.description && <small>{ev.description}</small>}
+                            </div>
+                          ))}
+                        </li>
+                      ))}
+                    </ol>
+                  ) : <p>本次推演未产生任何变量变化或事件。</p>}
+                </div>
+
+                {activeRun.receipt && (
+                  <div className="sim-approval-box" aria-label="采纳收据">
+                    <div className="wrap between">
+                      <b>已采纳收据 · 写入修订 {activeRun.receipt.revision}</b>
+                      <span className="v03-pill accent">世界线：{branchName(expDetail.branchId)}</span>
+                    </div>
+                    <small>
+                      新写入事实 {activeRun.receipt.factIds.length} 条 · 保留原前缀 {activeRun.receipt.preservedPrefixFactIds.length} 条 · 新建事件 {activeRun.receipt.eventIds.length} 个
+                    </small>
+                    <div className="wrap">
+                      {[...new Set(expDetail.bindings.filter(b => b.kind === 'fact' && b.entityId).map(b => b.entityId!))].map(entId => (
+                        <button key={entId} type="button" className="quiet" onClick={() => onOpenEntity(entId)}>
+                          查看资料：{distinguish(overview.entities, entId)} →
+                        </button>
+                      ))}
+                      {activeRun.receipt.eventIds.map((evId, idx) => (
+                        <button key={evId} type="button" className="quiet" onClick={() => onOpenEvent(evId, expDetail.branchId)}>
+                          查看新事件 #{idx + 1} →
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {activeRun.state !== 'accepted' && (
+                  <div className="sim-approval-box" data-blocked={!!review?.blockers.length} aria-label="差异预览与审批">
+                    <RemoteStatus error={reviewRemote.error} ready={!!review} retry={reviewRemote.refresh} />
+                    {review && <>
+                      <div className="wrap between">
+                        <b>差异预览与采纳审批</b>
+                        <div className="wrap">
+                          <span className="v03-pill accent">目标世界线：{branchName(review.branchId)}</span>
+                          <span className="v03-pill">最新修订 {review.latestRevision}</span>
+                        </div>
+                      </div>
+
+                      {!!review.blockers.length && (
+                        <ul className="v03-list" role="alert" aria-label="采纳阻挡原因">
+                          {review.blockers.map((b, i) => (
+                            <li key={i} className="v03-pill crimson" style={{ whiteSpace: 'normal', borderRadius: 8, padding: '6px 10px' }}>
+                              {b.key ? `【${b.key}】` : ''}{blockerLabels[b.code]}
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+
+                      {review.changes.length > 0 && (
+                        <div className="sim-table-wrap">
+                          <table className="sim-diff-table">
+                            <thead>
+                              <tr>
+                                <th>生效时间</th>
+                                <th>变量 / 目标</th>
+                                <th>变化前</th>
+                                <th>变化后</th>
+                                <th>写入范围</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {review.changes.map((c, idx) => {
+                                const unit = bindingByKey.get(c.key)?.unit ?? ''
+                                const fd = c.fieldId ? overview.fields.find(f => f.id === c.fieldId) : undefined
+                                return <tr key={idx}>
+                                  <td>{timeText(calendar, c.tick, calendar.levels.length - 1)}</td>
+                                  <td>
+                                    <span className="sim-binding-key">{c.key}</span>
+                                    {c.entityId && <small style={{ display: 'block' }}>
+                                      {distinguish(overview.entities, c.entityId)} · {fd ? fieldLabel(fd) : '属性'}
+                                    </small>}
+                                  </td>
+                                  <td>{formatScalar(c.before, unit)}</td>
+                                  <td><b>{formatScalar(c.after, unit)}</b></td>
+                                  <td>
+                                    <span className={'v03-pill ' + (c.sandboxOnly ? '' : 'accent')}>
+                                      {c.sandboxOnly ? '仅沙盒（不写回）' : '写入世界线'}
+                                    </span>
+                                  </td>
+                                </tr>
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+
+                      {review.events.length > 0 && (
+                        <div>
+                          <b>拟新增事件（{review.events.length}）</b>
+                          <ul className="v03-list" style={{ marginTop: 6 }}>
+                            {review.events.map((ev, i) => (
+                              <li key={i} className="v03-item">
+                                <div className="wrap between">
+                                  <b>{ev.title}</b>
+                                  <small>{timeText(calendar, ev.tick, calendar.levels.length - 1)}</small>
+                                </div>
+                                {ev.description && <small>{ev.description}</small>}
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+
+                      {activeRun.state === 'pending' && !readOnly && (
+                        <div className="wrap">
+                          <button
+                            type="button"
+                            className="primary"
+                            disabled={!review.token || review.blockers.length > 0}
+                            onClick={confirmAccept}
+                          >确认采纳并写入世界线</button>
+                          <button type="button" onClick={confirmDiscard}>放弃本次运行</button>
+                        </div>
+                      )}
+                    </>}
+                  </div>
+                )}
+              </div>}
+            </>}
+          </>}
+        </section>
+      </div>
+    </>}
+
+    <ConfirmDialog request={confirmReq} onClose={() => setConfirmReq(undefined)} />
+  </section>
+}

@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 240" preserveAspectRatio="none" fill="none">
+  <defs>
+    <linearGradient id="silk-a" gradientUnits="userSpaceOnUse" x1="40" x2="640">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0"/>
+      <stop offset="0.5" stop-color="#1F6E6A" stop-opacity="0.28"/>
+      <stop offset="1" stop-color="#1F6E6A" stop-opacity="0.5"/>
+    </linearGradient>
+    <linearGradient id="silk-b" gradientUnits="userSpaceOnUse" x1="120" x2="640">
+      <stop offset="0" stop-color="#E59654" stop-opacity="0"/>
+      <stop offset="0.55" stop-color="#E59654" stop-opacity="0.32"/>
+      <stop offset="1" stop-color="#E59654" stop-opacity="0.48"/>
+    </linearGradient>
+    <path id="warp" d="M20 185C205 185 210 24 358 24S498 184 650 176"/>
+    <path id="weft" d="M40 52C208 58 265 256 410 112S548 16 655 68"/>
+    <path id="orbit" d="M90 218C270 230 296 76 446 72S564 196 652 198"/>
+  </defs>
+  <g stroke="url(#silk-a)" stroke-width="1.15" opacity="0.55">
+    <use href="#warp" y="0"/><use href="#warp" y="7"/><use href="#warp" y="14"/><use href="#warp" y="21"/><use href="#warp" y="28"/>
+  </g>
+  <g stroke="url(#silk-a)" stroke-width="1.15" opacity="0.78">
+    <use href="#weft" y="0"/><use href="#weft" y="7"/><use href="#weft" y="14"/><use href="#weft" y="21"/>
+  </g>
+  <g stroke="url(#silk-b)" stroke-width="1.1" opacity="0.88">
+    <use href="#orbit" y="0"/><use href="#orbit" y="8"/><use href="#orbit" y="16"/>
+  </g>
+  <g stroke="url(#silk-b)" stroke-width="1" opacity="0.52">
+    <circle cx="520" cy="88" r="46" stroke-dasharray="3 4"/>
+    <circle cx="520" cy="88" r="24"/>
+    <path d="M520 34v14M520 128v14M466 88h14M560 88h14"/>
+  </g>
+  <circle cx="520" cy="88" r="3" fill="#E59654" opacity="0.72"/>
+  <circle cx="410" cy="112" r="2.2" fill="#1F6E6A" opacity="0.65"/>
+</svg>

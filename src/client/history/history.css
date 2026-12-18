@@ -1,0 +1,179 @@
+.history-panel { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.history-panel h2 { margin-block: 18px 8px; }
+.history-panel fieldset { min-width: 0; }
+.history-panel summary { color: var(--accent-ink); }
+.history-panel :is(ul, ol) { min-width: 0; }
+
+.history-time, .history-preview, .history-panel .recognized-note {
+  min-width: 0; margin: 12px 0; padding: 13px 15px; border: 1px solid var(--line);
+  background: var(--surface-alt); border-radius: 12px;
+}
+.history-time .wrap { align-items: center; }
+.history-preview {
+  background: var(--soft); border-color: var(--accent-border);
+  box-shadow: inset 3px 0 var(--gold);
+}
+.history-panel .recognized-note {
+  background: var(--notice-bg); color: var(--notice-ink); border-color: var(--notice-border);
+}
+
+.history-panel .history-list { margin: 10px 0 16px; padding-inline-start: 0; list-style: none; }
+.history-list > li {
+  margin: 8px 0; padding: 11px 14px; border: 1px solid var(--line); border-radius: 10px;
+  background: var(--surface-elevated);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+.history-record { display: block; white-space: pre-wrap; overflow-wrap: anywhere; }
+.history-panel .link-item { width: auto; text-align: start; font-weight: 600; }
+.history-flags { align-items: center; column-gap: 12px; }
+.history-flags label { display: inline-flex; gap: 7px; align-items: center; width: auto; margin-block: 5px; }
+.history-flags input[type="checkbox"] { width: auto; margin: 0; }
+
+/* ---------- 编年史垂直时间轴 ---------- */
+.timeline-list {
+  position: relative; margin: 12px 0 20px; padding: 4px 0 4px 20px; list-style: none;
+}
+.timeline-list::before {
+  content: ""; position: absolute; left: 7px; top: 8px; bottom: 8px; width: 2px;
+  background: linear-gradient(180deg, var(--accent-solid), var(--gold), var(--accent-border));
+  border-radius: 2px;
+}
+.timeline-list li {
+  position: relative; margin: 0 0 11px; padding: 10px 14px; min-width: 0;
+  border: 1px solid var(--line); border-radius: 10px; background: var(--surface-elevated);
+}
+.timeline-list li::before {
+  content: ""; position: absolute; left: -18px; top: 16px;
+  width: 10px; height: 10px; border-radius: 50%;
+  background: var(--surface-elevated); border: 2.5px solid var(--accent-solid);
+  box-shadow: 0 0 0 3px var(--surface);
+}
+.timeline-list li[data-effects="true"]::before {
+  background: var(--gold); border-color: var(--gold);
+}
+.timeline-list time {
+  display: inline-block; font-size: 12.5px; font-weight: 700; color: var(--gold-ink);
+  font-variant-numeric: tabular-nums; margin-bottom: 3px;
+}
+.timeline-list li > div { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.timeline-list li small { margin: 0; }
+
+/* ---------- 交互式星图画布（可拖拽 / 缩放 / 边胶囊 / 一跳高亮） ---------- */
+.history-network {
+  position: relative; margin: 14px 0 18px; border: 1px solid var(--line-strong);
+  border-radius: 14px; overflow: hidden;
+  background:
+    radial-gradient(ellipse 65% 70% at 80% 15%, color-mix(in srgb, var(--film-cool) 15%, transparent), transparent 72%),
+    radial-gradient(ellipse 55% 65% at 15% 85%, color-mix(in srgb, var(--film-warm) 13%, transparent), transparent 72%),
+    var(--surface-alt);
+}
+.network-toolbar {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+  padding: 8px 12px; border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--surface) 84%, transparent);
+}
+.network-toolbar-title { font-size: 13px; font-weight: 650; color: var(--ink); }
+.network-controls { display: inline-flex; align-items: center; gap: 4px; }
+.network-controls button {
+  min-height: 28px; padding: 2px 9px; font-size: 12px; border-radius: 6px;
+  background: var(--surface-elevated);
+}
+.history-network svg {
+  width: 100%; height: clamp(280px, 46vw, 430px); display: block;
+  touch-action: none; user-select: none; cursor: grab;
+}
+.history-network svg.panning { cursor: grabbing; }
+.history-network figcaption {
+  padding: 8px 12px; font-size: 12.5px; color: var(--muted);
+  border-top: 1px solid var(--line); background: var(--surface);
+}
+.history-network .network-edge {
+  fill: none; stroke: var(--accent); stroke-width: 1.8; opacity: 0.72;
+  transition: opacity 150ms var(--ease), stroke-width 150ms var(--ease), stroke 150ms var(--ease);
+}
+.history-network .network-edge.pending { stroke: var(--muted); stroke-dasharray: 5 4; }
+.history-network .network-edge.highlighted { stroke: var(--gold); stroke-width: 2.6; opacity: 1; }
+.history-network .network-edge.dimmed { opacity: 0.16; }
+.history-network .network-arrow { fill: var(--accent); }
+.history-network .network-arrow-hi { fill: var(--gold); }
+
+.history-network .edge-pill-bg {
+  fill: var(--surface-elevated); stroke: var(--line-strong); stroke-width: 1;
+  transition: opacity 150ms var(--ease), stroke 150ms var(--ease);
+}
+.history-network .edge-pill-text {
+  fill: var(--muted); font-size: 10.5px; font-weight: 600; pointer-events: none;
+  transition: opacity 150ms var(--ease), fill 150ms var(--ease);
+}
+.history-network .edge-label.highlighted .edge-pill-bg { stroke: var(--gold); fill: var(--gold-soft); }
+.history-network .edge-label.highlighted .edge-pill-text { fill: var(--ink); }
+.history-network .edge-label.dimmed { opacity: 0.16; }
+
+.history-network .network-node { cursor: grab; transition: opacity 150ms var(--ease); }
+.history-network .network-node.dragging { cursor: grabbing; }
+.history-network .network-node.dimmed { opacity: 0.28; }
+.history-network .node-ring {
+  fill: var(--surface-elevated); stroke: var(--accent-solid); stroke-width: 2.2;
+  transition: fill 150ms var(--ease), stroke 150ms var(--ease), stroke-width 150ms var(--ease);
+}
+.history-network .node-core { fill: var(--accent-solid); }
+.history-network .network-node.active .node-ring,
+.history-network .network-node:hover .node-ring,
+.history-network .network-node:focus-visible .node-ring {
+  fill: var(--gold-soft); stroke: var(--gold); stroke-width: 3;
+}
+.history-network .network-node.active .node-core,
+.history-network .network-node:hover .node-core { fill: var(--gold); }
+.history-network .node-label-bg {
+  fill: color-mix(in srgb, var(--surface) 92%, transparent);
+  stroke: var(--line-strong); stroke-width: 0.9;
+}
+.history-network .node-label-text {
+  fill: var(--ink); font-size: 12px; font-weight: 600; pointer-events: none;
+}
+
+/* ---------- 可视化连线家族树 ---------- */
+.family-hub {
+  display: inline-flex; align-items: center; gap: 10px;
+  margin: 12px 0; padding: 8px 14px; border-radius: 10px;
+  background: var(--gold-soft); border: 1px solid var(--gold-border);
+}
+.family-hub b { color: var(--gold-ink); font-size: 13px; }
+.family-columns { gap: 14px; }
+.family-columns > section {
+  min-width: 0; padding: 12px 14px; border: 1px solid var(--line);
+  border-radius: 12px; background: var(--surface-alt);
+}
+.family-columns h3 { margin: 0 0 10px; font-size: 14.5px; color: var(--accent-ink); }
+.family-tree {
+  position: relative; padding-inline-start: 18px; margin: 6px 0; list-style: none;
+}
+.family-tree::before {
+  content: ""; position: absolute; left: 5px; top: 0; bottom: 12px;
+  width: 1.5px; background: var(--line-strong);
+}
+.family-tree > li { position: relative; margin: 7px 0; }
+.family-tree > li::before {
+  content: ""; position: absolute; left: -13px; top: 16px;
+  width: 13px; height: 1.5px; background: var(--line-strong);
+}
+.family-card {
+  display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px;
+  padding: 5px 10px; border-radius: 8px; max-width: 100%;
+  background: var(--surface-elevated); border: 1px solid var(--line);
+}
+.family-card .link-item { min-height: 26px; padding: 1px 4px; }
+.family-card small { margin: 0; color: var(--gold-ink); font-size: 12px; }
+
+.history-reference-value + .history-reference-value::before { content: " / "; }
+.effect-builder { margin-block: 10px 20px; }
+
+@media (max-width: 520px) {
+  .family-columns { grid-template-columns: minmax(0, 1fr); }
+  .history-panel .pair { grid-template-columns: minmax(0, 1fr); }
+  .history-panel :is(.history-time, .history-preview, .history-list > li) { padding: 10px; }
+  .family-tree { padding-inline-start: 12px; }
+  .family-tree > li::before { left: -8px; width: 8px; }
+  .timeline-list { padding-left: 16px; }
+  .timeline-list li::before { left: -14px; }
+}

@@ -1,0 +1,45 @@
+# Generated artifacts
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+*.log
+.vite/
+.npm-cache/
+playwright-report/
+test-results/
+
+# Local worlds, backups and assets
+data/
+/data*/
+/参考/
+/创作资料/
+/世界观资料/
+/exports/
+/imports/
+/snapshots/
+backups/
+attachments/
+omniloom-*.json
+*.omniloom
+*.omniloom-*
+*.sqlite*
+*.db
+*.db-*
+*.db3
+*.bak
+
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+.npmrc
+*.pem
+*.key
+*.pfx
+*.p12
+secrets/
+public-invites.txt
+public-tunnel.txt
+.DS_Store
+Thumbs.db

@@ -1,0 +1,202 @@
+import { randomUUID } from 'node:crypto'
+import type { DatabaseSync, SQLInputValue } from 'node:sqlite'
+import { z } from 'zod'
+import { parseDynamicReferences } from '../../shared/history.js'
+import { ProjectRequestError } from '../projects/store.js'
+import { openStorage } from '../storage/index.js'
+import { migrate, transaction } from '../storage/migrations.js'
+import { currentSchemaVersion, projectTables, referenceSchema, verify } from './store.js'
+
+const schemaVersions = { 1: 3, 2: 4, 3: 5, 4: 6, 5: 7, 6: 8 } as const
+type FileVersion = keyof typeof schemaVersions
+type Table = typeof projectTables[number]
+type Scalar = null | string | number
+type Row = Record<string, Scalar>
+type Data = Map<Table, Row[]>
+const rowsLimit = 60_000
+export const projectImportLimit = 32 * 1024 * 1024
+
+const envelope = z.strictObject({
+  application: z.literal('omniloom'), format: z.literal('project-json'),
+  version: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4), z.literal(5), z.literal(6)]),
+  schemaVersion: z.number().int().optional(), exportedAt: z.iso.datetime(),
+  projectId: z.string().min(1).max(200), data: z.record(z.string(), z.unknown()),
+})
+
+function reject(message: string): never {
+  throw new ProjectRequestError(422, 'INVALID_PROJECT_IMPORT', message)
+}
+const quote = (column: string) => '"' + column.replaceAll('"', '""') + '"'
+function metadata(db: DatabaseSync, table: Table) {
+  return db.prepare('PRAGMA main.table_xinfo(' + quote(table) + ')').all()
+    .map(row => ({ name: String(row.name), type: String(row.type), generated: row.hidden !== 0 }))
+}
+function knownTables(db: DatabaseSync): Table[] {
+  const present = new Set(db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table'").all().map(row => row.name))
+  return projectTables.filter(name => present.has(name))
+}
+function readData(db: DatabaseSync, table: Table): Row[] {
+  return db.prepare('SELECT * FROM main.' + quote(table) + ' ORDER BY rowid').all() as unknown as Row[]
+}
+function inputRows(db: DatabaseSync, data: Record<string, unknown>, worldId: string): Data {
+  const tables = knownTables(db)
+  if (Object.keys(data).length !== tables.length || tables.some(name => !Object.hasOwn(data, name))) {
+    reject('文件里的数据表与声明的导出版本不一致')
+  }
+  let count = 0
+  const parsed: Data = new Map()
+  for (const table of tables) {
+    const raw = data[table]
+    if (!Array.isArray(raw)) reject('数据表 ' + table + ' 无效')
+    count += raw.length
+    if (count > rowsLimit) reject('单次导入最多 60000 条结构化记录')
+    const columns = metadata(db, table)
+    const rows = raw.map((entry: unknown) => {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) reject('存在无效数据行')
+      if (Object.keys(entry).length !== columns.length || columns.some(col => !Object.hasOwn(entry, col.name))) {
+        reject('数据表 ' + table + ' 的字段与导出版本不一致')
+      }
+      const row = entry as Record<string, unknown>
+      if (row[table === 'worlds' ? 'id' : 'world_id'] !== worldId) reject('文件包含其他世界观的数据')
+      for (const col of columns) {
+        const scalar = row[col.name]
+        if (scalar !== null && ((col.type === 'TEXT' && typeof scalar !== 'string') ||
+          (col.type === 'INTEGER' && (typeof scalar !== 'number' || !Number.isSafeInteger(scalar))) ||
+          (col.type === 'REAL' && (typeof scalar !== 'number' || !Number.isFinite(scalar))) ||
+          !['TEXT', 'INTEGER', 'REAL'].includes(col.type))) reject('数据表 ' + table + ' 的值类型不合法')
+        if (col.generated && col.name === 'main_branch_flag' && scalar !== 1) reject('主分支结构不合法')
+      }
+      return row as Row
+    })
+    parsed.set(table, rows)
+  }
+  if (parsed.get('worlds')?.length !== 1) reject('文件必须只包含一个世界观')
+  return parsed
+}
+
+function insertRows(db: DatabaseSync, table: Table, rows: Row[]) {
+  if (!rows.length) return
+  const columns = metadata(db, table).filter(col => !col.generated).map(col => col.name)
+  const sql = 'INSERT INTO main.' + quote(table) + ' (' + columns.map(quote).join(', ') + ') VALUES (' +
+    columns.map(() => '?').join(', ') + ')'
+  const insert = db.prepare(sql)
+  for (const row of rows) insert.run(...columns.map(col => row[col] as SQLInputValue))
+}
+
+function copyVerifiedRows(db: DatabaseSync, data: Data, check: () => void) {
+  return transaction(db, () => {
+    db.exec('PRAGMA defer_foreign_keys = ON')
+    // Historical facts can legally outlive a removed component binding. Skip only the
+    // current-binding insertion guard, within this transaction; validate portable invariants.
+    const guard = db.prepare("SELECT sql FROM sqlite_schema WHERE name = 'facts_validate_field' AND type = 'trigger'").get()
+    if (typeof guard?.sql !== 'string') throw Error('Missing local fact validation guard')
+    db.exec('DROP TRIGGER main.facts_validate_field')
+    for (const [table, rows] of data) insertRows(db, table, rows)
+    db.exec(guard.sql)
+    check()
+  })
+}
+
+// Some compound links enforce their parent through an intermediate table only.
+const nestedScopes: Partial<Record<Table, { column: string; owner: Table }>> = {
+  map_markers: { column: 'map_id', owner: 'world_maps' },
+  novel_chapters: { column: 'novel_id', owner: 'novels' },
+  novel_scenes: { column: 'novel_id', owner: 'novels' },
+}
+
+const diagnosticTable = { fact: 'facts', relation: 'relations', cause: 'event_causality', batch: 'event_effect_batches' } as const
+function remapData(db: DatabaseSync, original: string): { projectId: string; data: Data } {
+  const source: Data = new Map(knownTables(db).map(table => [table, readData(db, table)]))
+  const identities = new Map<Table, Map<string, string>>()
+  for (const [table, rows] of source) {
+    const ids = rows.flatMap(row => typeof row.id === 'string' ? [row.id] : []).sort()
+    // Preserve relative UUID order as required by normalized symmetric relations.
+    const fresh = ids.map(() => randomUUID()).sort()
+    identities.set(table, new Map(ids.map((id, pos) => [id, fresh[pos]!])))
+  }
+  function replace(table: Table, old: Scalar) {
+    if (old === null) return null
+    const id = identities.get(table)?.get(String(old))
+    if (!id) return reject('文件含失效或跨世界观的引用：' + table)
+    return id
+  }
+  const projectId = replace('worlds', original)!
+  const data: Data = new Map()
+  for (const [table, rows] of source) {
+    const refs = db.prepare('PRAGMA main.foreign_key_list(' + quote(table) + ')').all()
+      .filter(ref => ref.to === 'id' && source.has(ref.table as Table))
+    data.set(table, rows.map(old => {
+      const row = { ...old }
+      if (typeof old.id === 'string') row.id = replace(table, old.id)
+      if (old.world_id !== undefined) row.world_id = projectId
+      for (const ref of refs) {
+        const col = String(ref.from)
+        row[col] = replace(ref.table as Table, old[col]!)
+      }
+      const nested = nestedScopes[table]
+      if (nested) row[nested.column] = replace(nested.owner, old[nested.column]!)
+      if (typeof old.body === 'string') {
+        let body = old.body
+        for (const marker of parseDynamicReferences(body).reverse()) {
+          const entity = replace('entities', marker.entityId)
+          const field = marker.fieldId ? '/' + replace('field_definitions', marker.fieldId) : ''
+          const fixed = marker.fixedTick ? '@' + marker.tick : ''
+          if (marker.fieldId && !db.prepare(`SELECT 1 FROM field_definitions d JOIN entities e ON e.world_id = d.world_id AND e.id = ?
+            WHERE d.id = ? AND (e.type_id = d.type_id OR
+              EXISTS (SELECT 1 FROM entity_components b WHERE b.world_id=e.world_id AND b.entity_id=e.id AND b.component_id=d.component_id) OR
+              EXISTS (SELECT 1 FROM facts f WHERE f.world_id=e.world_id AND f.entity_id=e.id AND f.field_id=d.id))`).get(marker.entityId, marker.fieldId)) {
+            reject('正文动态引用的属性不属于引用的资料')
+          }
+          body = body.slice(0, marker.at) + '[[资料:' + entity + field + fixed + ']]' + body.slice(marker.at + marker.raw.length)
+        }
+        row.body = body
+      }
+      return row
+    }))
+  }
+  const origins = new Map((source.get('diagnostic_origins') ?? []).map(row => [row.kind + '/' + row.record_id, row.origin_id]))
+  const aliases: Row[] = []
+  for (const [kind, table] of Object.entries(diagnosticTable)) {
+    for (const row of source.get(table) ?? []) aliases.push({
+      world_id: projectId, kind, record_id: replace(table, row.id!), origin_id: origins.get(kind + '/' + row.id) ?? row.id!,
+    })
+  }
+  data.set('diagnostic_origins', aliases)
+  return { projectId, data }
+}
+
+export function importProject(db: DatabaseSync, payload: unknown) {
+  const header = envelope.safeParse(payload)
+  if (!header.success) reject('请选择织界导出的单世界 JSON 文件')
+  const file = header.data
+  const version = schemaVersions[file.version as FileVersion]
+  if ((file.schemaVersion ?? (file.version === 1 ? 3 : null)) !== version) reject('不支持此版本的单世界 JSON 文件')
+  const staged = openStorage(':memory:', undefined, version)
+  let mapped: ReturnType<typeof remapData>
+  try {
+    const sourceReference = referenceSchema(version)
+    copyVerifiedRows(staged, inputRows(staged, file.data, file.projectId), () => verify(staged, sourceReference.shape, version))
+    migrate(staged)
+    mapped = remapData(staged, file.projectId)
+    const check = openStorage(':memory:')
+    try {
+      const current = referenceSchema()
+      copyVerifiedRows(check, mapped.data, () => verify(check, current.shape))
+    } finally {
+      check.close()
+    }
+  } catch (error) {
+    if (error instanceof ProjectRequestError && error.code === 'INVALID_PROJECT_IMPORT') throw error
+    reject('单世界 JSON 含无效记录、损坏引用或不兼容的历法，未写入数据')
+  } finally {
+    staged.close()
+  }
+  // Only the checked new project is added; no existing rows are deleted or replaced.
+  copyVerifiedRows(db, mapped.data, () => {
+    if (db.prepare('PRAGMA foreign_key_check').get()) reject('导入的引用校验失败，未写入数据')
+  })
+  const result = db.prepare('SELECT name, main_branch_id AS mainBranchId FROM worlds WHERE id = ?').get(mapped.projectId)!
+  return { projectId: mapped.projectId, name: result.name as string, mainBranchId: result.mainBranchId as string,
+    schemaVersion: currentSchemaVersion,
+    counts: Object.fromEntries([...mapped.data].filter(([key]) => key !== 'diagnostic_origins').map(([key, rows]) => [key, rows.length])) }
+}
