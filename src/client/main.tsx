@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { CalendarPreset, Project, ProjectOverview, TemplatePreview, CreateProject } from '../shared/projects'
 import {
-  fetchSession, formatErrorMessage, loginSession, logoutSession, remember, request, RequestError, setAuthExpiredHandler,
+  fetchSession, formatErrorMessage, loginSession, logoutSession, remember, request, RequestError, setAuthExpiredHandler, setRestoredHandler,
 } from './api'
 import type { SessionState } from './api'
 import { ConfirmDialog, distinguish } from './guide'
@@ -120,6 +120,8 @@ function Studio() {
   const [error, fail] = useState('')
   const [status, message] = useState('')
   const [restoredElsewhere, setRestoredElsewhere] = useState(false)
+  const [restoredMessage, setRestoredMessage] = useState('')
+  const [restoreVersion, setRestoreVersion] = useState(0)
   const [confirmReq, setConfirmReq] = useState<ConfirmRequest>()
   const working = useRef(false)
   const workspaceNav = useRef<WorkspaceNavigation>(null)
@@ -265,6 +267,10 @@ function Studio() {
       fail('')
       setAuthError(msg || '会话已失效，请重新输入测试邀请码。')
     })
+    setRestoredHandler(msg => {
+      setRestoredElsewhere(true)
+      setRestoredMessage(msg || '服务已重启或整库已恢复。下方未保存的输入仍保留，请先复制再重新载入工作台。')
+    })
 
     bootstrap()
 
@@ -287,7 +293,10 @@ function Studio() {
     }
 
     function restored(event: StorageEvent) {
-      if (event.key === 'omniloom.restored') setRestoredElsewhere(true)
+      if (event.key === 'omniloom.restored') {
+        setRestoredElsewhere(true)
+        setRestoredMessage('其他标签页已恢复整库。下方未保存的内容仍保留，请先复制后再重新载入工作台。')
+      }
     }
     function warn(e: BeforeUnloadEvent) {
       if (working.current || document.querySelector('[data-dirty=true]')) {
@@ -299,6 +308,7 @@ function Studio() {
     window.addEventListener('beforeunload', warn)
     return () => {
       setAuthExpiredHandler(undefined)
+      setRestoredHandler(undefined)
       window.removeEventListener('hashchange', onHashChange)
       window.removeEventListener('beforeunload', warn)
       window.removeEventListener('storage', restored)
@@ -421,9 +431,11 @@ function Studio() {
       <span>{formatErrorMessage(error, pro)}</span>
       <button type="button" onClick={() => fail('')}>关闭提示</button>
     </div>}
-    {restoredElsewhere && <div role="alert" className="warning">其他页面已恢复整库，请刷新后继续。
-      <button type="button" onClick={() => location.reload()}>刷新工作台</button></div>}
-    <div id="body" tabIndex={-1} inert={busy || restoredElsewhere} data-dirty={!needsLogin && modified}>
+    {restoredElsewhere && <div role="alert" className="warning wrap between">
+      <span>{restoredMessage || '服务已重启或整库已恢复。当前页面未保存的输入仍保留，请先复制再重新载入工作台。'}</span>
+      <button type="button" className="primary" onClick={() => location.reload()}>重新载入工作台</button>
+    </div>}
+    <div id="body" tabIndex={-1} inert={busy} data-dirty={!needsLogin && modified}>
       {needsLogin ? (
         <main className="home auth-gate">
           <div className="hero"><small>公网测试 / 织界</small>
@@ -439,7 +451,7 @@ function Studio() {
           </form>
         </main>
       ) : project ? <Workspace
-        key={project.project.id}
+        key={project.project.id + ':' + restoreVersion}
         initial={project}
         initialRoute={initialInner}
         pro={pro}
@@ -526,7 +538,15 @@ function Studio() {
                 </div>
               </div>)}
             </details>}
-            <BackupPanel projects={projects} pro={pro} publicMode={publicMode} run={run} refresh={() => refreshHome(true)} onOpenProject={id => run(() => enter(id))} />
+            <BackupPanel
+              projects={projects}
+              pro={pro}
+              publicMode={publicMode}
+              run={run}
+              refresh={() => refreshHome(true)}
+              onRestored={() => setRestoreVersion(v => v + 1)}
+              onOpenProject={id => run(() => enter(id, { section: 'about' }, false))}
+            />
           </section>}
         </main>}
     </div>
