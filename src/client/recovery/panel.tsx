@@ -210,8 +210,8 @@ export function BackupPanel({ projects, pro, publicMode = false, run, refresh, o
         signal: controller.signal,
         onProgress: progress => setImportProgress(progress),
       })
-      setImported(outcome)
       await refresh()
+      setImported(outcome)
     } catch (err) {
       if (err instanceof RequestError && err.code === 'AUTH_REQUIRED') return
       const code = err instanceof RequestError ? err.code : 'TRANSFER_UNCERTAIN'
