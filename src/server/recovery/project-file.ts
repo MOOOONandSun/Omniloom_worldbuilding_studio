@@ -62,7 +62,7 @@ export function measureProject(db: DatabaseSync, id: string, fd?: number) {
     if (!db.prepare('SELECT 1 FROM worlds WHERE id = ?').get(id)) {
       throw new ProjectRequestError(404, 'PROJECT_NOT_FOUND', '找不到该项目')
     }
-    const header = { application: 'omniloom', format: 'project-json', version: 6, schemaVersion: currentSchemaVersion,
+    const header = { application: 'omniloom', format: 'project-json', version: 7, schemaVersion: currentSchemaVersion,
       exportedAt: new Date().toISOString(), projectId: id }
     let bytes = 0
     let rows = 0

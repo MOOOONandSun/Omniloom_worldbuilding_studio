@@ -14,9 +14,10 @@ import { openStorage } from '../storage/index.js'
 import { transaction } from '../storage/migrations.js'
 import { ProjectRequestError } from '../projects/store.js'
 import { verifyNewProjectData } from './project-integrity.js'
+import { verifyAttachments } from '../v05/files.js'
 
-export const currentSchemaVersion = 8 as const
-export type SupportedSchemaVersion = 3 | 4 | 5 | 6 | 7 | 8
+export const currentSchemaVersion = 9 as const
+export type SupportedSchemaVersion = 3 | 4 | 5 | 6 | 7 | 8 | 9
 
 export const projectTables = [
   'worlds', 'branches', 'entity_types', 'components', 'entities', 'entity_components',
@@ -31,12 +32,13 @@ export const projectTables = [
   'story_threads', 'story_thread_nodes',
   'simulation_experiments', 'simulation_bindings', 'simulation_rule_sets', 'simulation_rule_versions',
   'simulation_runs', 'simulation_outputs',
+  'attachments',
 ] as const
 const tables = projectTables
 
 const manifestSchema = z.strictObject({
   application: z.literal('omniloom'), format: z.literal('sqlite-backup'), version: z.literal(1),
-  schemaVersion: z.union([z.literal(3), z.literal(4), z.literal(5), z.literal(6), z.literal(7), z.literal(8)]), id: z.uuid(), createdAt: z.iso.datetime(),
+  schemaVersion: z.union([z.literal(3), z.literal(4), z.literal(5), z.literal(6), z.literal(7), z.literal(8), z.literal(9)]), id: z.uuid(), createdAt: z.iso.datetime(),
   kind: z.enum(['manual', 'safety']), checksum: z.string().regex(/^[0-9a-f]{64}$/),
   bytes: z.number().int().positive(), projectCount: z.number().int().nonnegative(),
 })
@@ -208,6 +210,7 @@ export function verify(db: DatabaseSync, expected: string, schemaVersion: Suppor
     }
   }
   if (schemaVersion >= 6) verifyNewProjectData(db, schemaVersion, rejectBackup)
+  if (schemaVersion >= 9) verifyAttachments(db, rejectBackup)
 }
 
 function inventory(db: DatabaseSync): BackupProject[] {

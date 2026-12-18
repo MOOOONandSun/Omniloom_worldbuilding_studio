@@ -2,6 +2,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { z } from 'zod'
 import { randomUUID } from 'node:crypto'
 import { databaseGenerationHeader } from '../../shared/backups.js'
+import { fail } from '../history/statements.js'
 import type { Readable } from 'node:stream'
 import { createBackup, listBackups, previewBackup, restoreBackup } from './store.js'
 import { importProject } from './project-import.js'
@@ -14,6 +15,15 @@ function database(request: FastifyRequest) {
   const db = request.db ?? request.server.db
   if (!db) throw new Error('存储连接尚未就绪')
   return db
+}
+
+function exportSource(request: FastifyRequest) {
+  const { id } = params.parse(request.params)
+  const db = database(request)
+  if (request.server.publicMode && db.prepare('SELECT 1 FROM attachments WHERE world_id=? LIMIT 1').get(id)) {
+    fail(409, 'LOCAL_EXPORT_REQUIRED', '该世界包含本机附件，请使用本机工作台导出完整项目')
+  }
+  return { db, id }
 }
 
 export function registerBackups(api: FastifyInstance) {
@@ -78,10 +88,13 @@ export function registerBackups(api: FastifyInstance) {
       }
     })
   })
-  api.get('/projects/:id/export/preview', async request => measureProject(database(request), params.parse(request.params).id))
+  api.get('/projects/:id/export/preview', async request => {
+    const { db, id } = exportSource(request)
+    return measureProject(db, id)
+  })
   api.get('/projects/:id/export', async (request, reply) => {
-    const { id } = params.parse(request.params)
-    const { stream, bytes } = exportFile(database(request), id)
+    const { db, id } = exportSource(request)
+    const { stream, bytes } = exportFile(db, id)
     reply.raw.once('close', () => stream.destroy())
     return reply.header('Content-Disposition', `attachment; filename="omniloom-${id}.json"`)
       .header('Content-Length', bytes).type('application/json; charset=utf-8').send(stream)

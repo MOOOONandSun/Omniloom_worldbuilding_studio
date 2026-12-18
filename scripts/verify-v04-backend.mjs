@@ -67,7 +67,7 @@ try {
   const p='/projects/'+world.id,api=p+'/v04'
   const capability=await request(api+'/capabilities')
   assert.equal(capability.api,'omniloom-v0.4-backend')
-  assert.equal(capability.schemaVersion,8)
+  assert.equal(capability.schemaVersion,9)
   const builtin=await request(api+'/templates')
   assert.ok(builtin.find(t=>t.key==='fixed-growth'))
   const type=await request(p+'/types',{name:'虚构仓库'})
@@ -98,7 +98,7 @@ try {
   assert.equal(accepted.eventIds.length,1)
   assert.deepEqual((await request(t+'?tick=6')).facts[0].value,value(10))
   const portable=await request(p+'/export')
-  assert.equal(portable.version,6)
+  assert.equal(portable.version,7)
   const clone=await request('/projects/import',portable)
   const cloneBundle=await request('/projects/'+clone.projectId+'/export')
   const copiedExp=cloneBundle.data.simulation_experiments[0].id
