@@ -96,15 +96,15 @@ function makePng(r, g, b) {
   return Buffer.concat([sig, chunk('IHDR', ihdr), chunk('IDAT', idat), chunk('IEND', Buffer.alloc(0))])
 }
 
-// Valid minimal 1x1 JPEG (decodable by Chrome and validJpeg)
+// Valid minimal 1x1 3-component JPEG (decodable by Chrome and validJpeg)
 const VALID_JPEG = Buffer.from(
-  '/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=',
+  '/9j/4AAQSkZJRgABAQEAYABgAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAABAAEDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwD5/ooooA//2Q==',
   'base64',
 )
 
-// Valid minimal 1x1 lossless WebP (VP8L, decodable by Chrome and webpChunks)
+// Valid minimal 1x1 VP8 WebP (decodable by Chrome and webpChunks)
 const VALID_WEBP = Buffer.from(
-  'UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=',
+  'UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA',
   'base64',
 )
 
@@ -222,7 +222,7 @@ class CdpTab {
       const found = els.find(el => {
         if (el.disabled || el.offsetWidth === 0) return false
         const txt = el.innerText.trim()
-        return txt === t || txt.startsWith(t + ' ') || txt.startsWith(t + '（') || el.firstChild?.textContent?.trim() === t
+        return txt === t || txt.startsWith(t + ' ') || txt.startsWith(t + '\n') || txt.startsWith(t + '（') || el.firstChild?.textContent?.trim() === t
       })
       if (!found) return false
       found.click()
@@ -378,7 +378,7 @@ async function runLocalSuite() {
     await tab.shows('已恢复附件', 'section[aria-label="世界观附件"]')
 
     // 4. Create Character Entity, test Avatar Upload, 2-step Replace, Failed Replace + One-click Old Avatar Restore, and Entity JPEG Attachment
-    await tab.click('角色')
+    await tab.click('创建角色')
     await tab.fillInputByLabel('角色名称', '艾拉')
     await tab.click('保存')
     await tab.shows('资料头像')
@@ -472,7 +472,7 @@ async function runLocalSuite() {
     await until(() => tab.eval(() => document.querySelectorAll('section[aria-label="附件筛选与管理"] .v05-file-row').length > 25), 'attachments pagination loaded >25')
 
     // 7. P2: Seed 102 rule sets, 52 versions on rule set #1, and 52 runs on an experiment, then verify UI Load More
-    const simpleProgram = { rules: [{ id: 'r1', set: { key: 'x', formula: { op: '+', left: { variable: 'x' }, right: 1 } } }] }
+    const simpleProgram = { rules: [{ name: '步进增长', set: { key: 'x', value: { op: 'add', left: { variable: 'x' }, right: 1 } } }] }
     let firstRuleSetId = ''
     for (let i = 1; i <= 102; i++) {
       const created = await api(`/projects/${worldAId}/v04/rule-sets`, {
@@ -485,7 +485,7 @@ async function runLocalSuite() {
     for (let v = 1; v <= 51; v++) {
       await api(`/projects/${worldAId}/v04/rule-sets/${firstRuleSetId}/versions`, {
         expectedVersion: v,
-        program: { rules: [{ id: 'r1', set: { key: 'x', formula: { op: '+', left: { variable: 'x' }, right: v + 1 } } }] },
+        program: { rules: [{ name: '步进增长', set: { key: 'x', value: { op: 'add', left: { variable: 'x' }, right: v + 1 } } }] },
       })
     }
     const overview = await api(`/projects/${worldAId}`)
@@ -522,13 +522,14 @@ async function runLocalSuite() {
 
     // 8. P0: Return home, test Export Preview, Export Download (v7 with attachments), Re-import v7 + >32 MiB v6 + truncated rejection
     await tab.click('← 我的世界观', 'nav#directory')
-    await tab.shows('我的世界观')
+    await tab.shows('备份、恢复与导入导出')
     await tab.eval(() => {
       const details = document.querySelector('details.backup-panel')
       if (details && !details.open) details.querySelector('summary')?.click()
     })
     await tab.shows('导出预检结果')
     await tab.shows('可导回本机')
+    await tab.eval(() => document.querySelector('.transfer-preview-card')?.scrollIntoView({ block: 'center' }))
     await tab.screenshot('04-backup-transfer-desktop.png')
 
     // Fetch real v7 export bytes and write to disk so we can feed it into the browser's <input type="file">
@@ -566,6 +567,7 @@ async function runLocalSuite() {
     // Import >32 MiB v6 via browser file input
     await tab.setFileInput('.import-box input[type="file"]', [bigV6Path])
     await tab.shows('已导入「大于32M旧版世界」为独立新世界', '.import-box', 60_000)
+    await until(() => tab.eval(() => !document.querySelector('.import-box input[type="file"]')?.disabled), 'import input ready for v7')
 
     // Import v7 (with attachments) via browser file input & open imported copy
     await tab.setFileInput('.import-box input[type="file"]', [v7Path])
@@ -584,6 +586,7 @@ async function runLocalSuite() {
 
     // 9. Whole-DB Backup + Preview + Restore + 409 RESTORED draft preservation in Tab 2
     await tab.click('← 我的世界观', 'nav#directory')
+    await tab.shows('备份、恢复与导入导出')
     await tab.eval(() => {
       const details = document.querySelector('details.backup-panel')
       if (details && !details.open) details.querySelector('summary')?.click()
@@ -621,7 +624,7 @@ async function runLocalSuite() {
 
     // 10. 390px Mobile Responsive + Dark Theme check
     await tab.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true })
-    await tab.click('深色', 'header')
+    await tab.eval(() => document.querySelector('header button.theme-toggle')?.click())
     await tab.goto(`${origin}/#/world/${worldAId}/attachments`)
     await tab.shows('全部附件与媒体')
     const overflow = await tab.eval(() => ({
@@ -649,12 +652,14 @@ async function runPublicModeCheck() {
   const debugPort = await freePort()
   const origin = `http://127.0.0.1:${appPort}`
   const invitesPath = join(workDir, 'test-invites.txt')
-  await writeFile(invitesPath, 'TEST-INVITE-V05-ONLY=虚构测试员\n', 'utf8')
+  const spacesDir = join(workDir, 'public-spaces')
+  await mkdir(spacesDir, { recursive: true })
+  await writeFile(invitesPath, '虚构测试员:TEST-INVITE-V05-ONLY\n', 'utf8')
   const baseEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.toUpperCase().startsWith('OMNILOOM_')))
   baseEnv.OMNILOOM_PORT = String(appPort)
-  baseEnv.OMNILOOM_DB_PATH = join(workDir, 'public-qa.sqlite')
-  baseEnv.OMNILOOM_PUBLIC_MODE = '1'
+  baseEnv.OMNILOOM_PUBLIC_MODE = 'trycloudflare'
   baseEnv.OMNILOOM_INVITES_FILE = invitesPath
+  baseEnv.OMNILOOM_SPACES_DIR = spacesDir
 
   const server = launch(process.execPath, ['dist/server/main.js', '--no-open'], { env: baseEnv })
   await until(async () => (await fetch(origin + '/api/health')).ok, 'public mode server health')
@@ -694,7 +699,8 @@ async function runPublicModeCheck() {
 
     await tab.fillInputByLabel('世界名称', '公网只读测试界')
     await tab.click('创建世界观')
-    await tab.shows('世界统计')
+    await tab.shows('创建角色')
+    await wait(400)
 
     const pubWorldFlags = await tab.eval(() => ({
       hasAttachmentsNav: document.body.innerText.includes('附件与媒体'),
