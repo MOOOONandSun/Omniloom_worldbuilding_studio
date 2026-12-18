@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import fs, {
   existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync,
-  renameSync, writeFileSync,
+  renameSync, writeFileSync, openSync, closeSync, readSync, writeSync,
 } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -47,6 +47,37 @@ function rejectBackup(message: string): never {
 
 function digest(input: string | Uint8Array) {
   return createHash('sha256').update(input).digest('hex')
+}
+
+function checksumFile(source: string, destination?: string) {
+  const input = openSync(source, 'r')
+  try {
+    const output = destination === undefined ? undefined : openSync(destination, 'wx', 0o600)
+    try {
+      const hash = createHash('sha256')
+      const buffer = Buffer.allocUnsafe(1024 * 1024)
+      let bytes = 0
+      for (;;) {
+        const size = readSync(input, buffer, 0, buffer.length, null)
+        if (size === 0) break
+        hash.update(buffer.subarray(0, size))
+        bytes += size
+        if (output !== undefined) {
+          let written = 0
+          while (written < size) {
+            const count = writeSync(output, buffer, written, size - written)
+            if (count === 0) throw Error('无法写入隔离备份文件')
+            written += count
+          }
+        }
+      }
+      return { checksum: hash.digest('hex'), bytes }
+    } finally {
+      if (output !== undefined) closeSync(output)
+    }
+  } finally {
+    closeSync(input)
+  }
 }
 
 function databaseShape(db: DatabaseSync) {
@@ -286,11 +317,11 @@ export function createBackup(db: DatabaseSync, kind: BackupRecord['kind'] = 'man
     const data = inspect(file, shape, currentSchemaVersion, snapshot => ({
       projectCount: inventory(snapshot).length, state: fingerprint(snapshot),
     }))
-    const bytes = readFileSync(file)
+    const measured = checksumFile(file)
     const record = manifestSchema.parse({
       application: 'omniloom', format: 'sqlite-backup', version: 1, schemaVersion: currentSchemaVersion,
-      id, createdAt: new Date().toISOString(), kind, checksum: digest(bytes),
-      bytes: bytes.length, projectCount: data.projectCount,
+      id, createdAt: new Date().toISOString(), kind, ...measured,
+      projectCount: data.projectCount,
     })
     writeFileSync(join(stage, 'manifest.json'), JSON.stringify(record, null, 2), { flag: 'wx', flush: true })
     renameSync(stage, join(root, id))
@@ -311,10 +342,9 @@ function withSnapshot<T>(db: DatabaseSync, id: string, action: (
     if (!lstatSync(source).isFile() || ['-wal', '-shm', '-journal'].some(suffix => existsSync(source + suffix))) {
       rejectBackup('备份文件异常或包含额外日志')
     }
-    const bytes = readFileSync(source)
-    if (bytes.length !== backup.bytes || digest(bytes) !== backup.checksum) rejectBackup('备份校验和不符')
     const copy = join(temp, 'verified.sqlite')
-    writeFileSync(copy, bytes, { flag: 'wx' })
+    const measured = checksumFile(source, copy)
+    if (measured.bytes !== backup.bytes || measured.checksum !== backup.checksum) rejectBackup('备份校验和不符')
     if (backup.schemaVersion < currentSchemaVersion) {
       // Verify under the original schema before migrating the isolated copy forward.
       const olderSchema = referenceSchema(backup.schemaVersion)
