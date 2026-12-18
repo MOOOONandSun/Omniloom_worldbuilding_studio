@@ -2,15 +2,22 @@
    Uses existing studio.css design tokens for full 20-theme Light/Dark compatibility */
 
 .v05-slot {
+  position: relative;
   border: 1px solid var(--line);
   border-radius: 12px;
   background: var(--surface);
   padding: 14px;
+  margin: 12px 0 16px;
   display: grid;
   gap: 12px;
 }
 
+.v03-card > .v05-slot {
+  margin: 0;
+}
+
 .v05-slot-world-cover {
+  margin: 0 0 18px;
   padding: 0;
   overflow: hidden;
   gap: 0;
@@ -18,7 +25,7 @@
 
 .v05-world-cover-stage {
   position: relative;
-  min-height: 112px;
+  min-height: 92px;
   max-height: 230px;
   background: linear-gradient(125deg, color-mix(in srgb, var(--soft) 82%, var(--surface)), color-mix(in srgb, var(--gold-soft) 55%, var(--surface-alt)));
   display: flex;
@@ -183,6 +190,7 @@
 
 /* Inline Owner Attachments & Media Library */
 .v05-attachments {
+  position: relative;
   border: 1px solid var(--line);
   border-radius: 12px;
   background: var(--surface);
