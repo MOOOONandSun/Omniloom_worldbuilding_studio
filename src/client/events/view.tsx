@@ -10,6 +10,8 @@ import type { EntitySummary, ProjectOverview, WorldCalendar } from '../../shared
 import { canonStatuses } from '../../shared/time'
 import { formatErrorMessage, request, RequestError } from '../api'
 import type { Run } from '../main'
+import { OwnerAttachments } from '../v05/attachments'
+import type { V05Capabilities } from '../v05/types'
 import { CalendarDateInput, defaultPrecision, formatEventTime } from '../time/date-input'
 import { statusLabels } from '../time/editor'
 
@@ -92,8 +94,11 @@ interface Props {
   active: boolean
   pro: boolean
   readOnly?: boolean
+  projectId: string
   root: string
   branchRoot?: string
+  v05Capabilities?: V05Capabilities
+  attachmentsRefreshToken?: number
   calendar: WorldCalendar
   calendars: WorldCalendar[]
   onSelectCalendar: (id: string) => void
@@ -112,7 +117,7 @@ interface Props {
 }
 
 export function EventsView({
-  active, pro, readOnly, root, branchRoot, calendar, calendars, onSelectCalendar, onOpenCalendarPanel, onOpenTimeline, overview,
+  active, pro, readOnly, projectId, root, branchRoot, v05Capabilities, attachmentsRefreshToken, calendar, calendars, onSelectCalendar, onOpenCalendarPanel, onOpenTimeline, overview,
   entities, draft, setDraft, openEntity, run, navigation, onActiveEventChange, onSaved, onOverviewRefresh,
 }: Props) {
   const scopedRoot = branchRoot ?? root
@@ -446,6 +451,17 @@ export function EventsView({
         readOnly={eventReadOnly} dirty={dirty || !!draft.stale} onTimingSaved={event => {
           setDraft(savedDraft(event)); setRefresh(n => n + 1); onSaved?.()
         }} onApplied={() => onSaved?.()} onOverviewRefresh={onOverviewRefresh} />}
+      {draft.base && active && v05Capabilities && <OwnerAttachments
+        projectId={projectId}
+        root={root}
+        ownerType="event"
+        ownerId={draft.base.id}
+        title="事件附件"
+        capabilities={v05Capabilities}
+        readOnly={eventReadOnly}
+        pro={pro}
+        refreshToken={attachmentsRefreshToken}
+      />}
     </>}
     <ConfirmDialog request={confirmReq} onClose={() => setConfirmReq(undefined)} />
   </section>

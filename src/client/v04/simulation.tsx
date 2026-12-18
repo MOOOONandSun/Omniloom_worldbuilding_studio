@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { RevisionInfo } from '../../shared/history'
 import type { ProjectOverview, WorldCalendar } from '../../shared/projects'
 import { simulationLimits } from '../../shared/simulation'
@@ -13,11 +13,11 @@ import { fieldLabel } from '../v03/types'
 import type { WorldlineBranch } from '../v03/types'
 import { ProgramBuilder, ProgramSummary, RuleSetsManager } from './formula-editor'
 import {
-  blockerLabels, engineModeLabels, formatScalar, runStateLabels,
+  blockerLabels, engineModeLabels, formatScalar, mergePagedItems, runStateLabels,
 } from './types'
 import type {
   AcceptResult, ApprovalReview, BuiltinTemplate, ExperimentDetail, ExperimentSummary,
-  PageResult, ReproduceResult, RuleSetDetail, RuleSetSummary, RunDetail, RunOverview, V04Capabilities,
+  PageResult, ReproduceResult, RuleSetDetail, RuleSetSummary, RuleVersionSummary, RunDetail, RunOverview, V04Capabilities,
 } from './types'
 import './v04.css'
 
@@ -247,10 +247,38 @@ function SimulationWorkbench({
 
   // Shared metadata
   const templatesRemote = useRemote<BuiltinTemplate[]>(`${root}/v04/templates`, refreshKey)
-  const ruleSetsRemote = useRemote<PageResult<RuleSetSummary>>(`${root}/v04/rule-sets?limit=100&offset=0`, refreshKey)
   const revisionsRemote = useRemote<RevisionInfo[]>(`${root}/revisions`, refreshKey)
   const templates = templatesRemote.value ?? []
-  const ruleSets = ruleSetsRemote.value?.items ?? []
+
+  // Paginated rule sets for run form (V0.4 nextOffset protocol)
+  const [ruleSets, setRuleSets] = useState<RuleSetSummary[]>([])
+  const [ruleSetsNextOffset, setRuleSetsNextOffset] = useState<number | null>(null)
+  const [ruleSetsLoadingMore, setRuleSetsLoadingMore] = useState(false)
+  const [ruleSetsError, setRuleSetsError] = useState('')
+  const ruleSetsReqRef = useRef(0)
+
+  async function fetchRuleSetsPage(offset: number, append: boolean) {
+    const reqId = ++ruleSetsReqRef.current
+    if (append) setRuleSetsLoadingMore(true)
+    else setRuleSetsError('')
+    try {
+      const page = await request<PageResult<RuleSetSummary>>(`${root}/v04/rule-sets?limit=100&offset=${offset}`)
+      if (reqId !== ruleSetsReqRef.current) return
+      setRuleSets(prev => mergePagedItems(prev, page.items, append))
+      setRuleSetsNextOffset(page.nextOffset)
+    } catch (err) {
+      if (reqId !== ruleSetsReqRef.current) return
+      setRuleSetsError(err instanceof Error ? err.message : '读取规则集失败')
+    } finally {
+      if (reqId === ruleSetsReqRef.current) setRuleSetsLoadingMore(false)
+    }
+  }
+
+  useEffect(() => {
+    ruleSetsReqRef.current += 1
+    setRuleSetsNextOffset(null)
+    void fetchRuleSetsPage(0, false)
+  }, [root, refreshKey])
 
   // New experiment form
   const [creatingExp, setCreatingExp] = useState(false)
@@ -306,35 +334,38 @@ function SimulationWorkbench({
     }
   }, [pro, ruleSource, inlineProgram.rules.length])
 
-  // Load experiment list (paginated)
+  // Load experiment list (paginated with stale-request guard)
+  const expReqRef = useRef(0)
   useEffect(() => {
-    let active = true
+    const reqId = ++expReqRef.current
     setExpError('')
     const q = new URLSearchParams({ limit: '25', offset: '0' })
     if (branchFilter === 'active') q.set('branchId', activeBranchId)
     request<PageResult<ExperimentSummary>>(`${root}/v04/experiments?${q}`).then(
       page => {
-        if (!active) return
+        if (reqId !== expReqRef.current) return
         setExpItems(page.items)
         setExpNextOffset(page.nextOffset)
         setExpLoaded(true)
       },
       err => {
-        if (!active) return
+        if (reqId !== expReqRef.current) return
         setExpError(err instanceof Error ? err.message : '读取实验列表失败')
         setExpLoaded(true)
       },
     )
-    return () => { active = false }
   }, [root, branchFilter, activeBranchId, refreshKey])
 
   function loadMoreExperiments() {
     if (expNextOffset === null) return
+    const reqId = ++expReqRef.current
+    const offset = expNextOffset
     run(async () => {
-      const q = new URLSearchParams({ limit: '25', offset: String(expNextOffset) })
+      const q = new URLSearchParams({ limit: '25', offset: String(offset) })
       if (branchFilter === 'active') q.set('branchId', activeBranchId)
       const page = await request<PageResult<ExperimentSummary>>(`${root}/v04/experiments?${q}`)
-      setExpItems(prev => [...prev, ...page.items])
+      if (reqId !== expReqRef.current) return
+      setExpItems(prev => mergePagedItems(prev, page.items, true))
       setExpNextOffset(page.nextOffset)
     })
   }
@@ -351,11 +382,43 @@ function SimulationWorkbench({
   )
   const expDetail = expDetailRemote.value
 
-  const runsRemote = useRemote<PageResult<RunOverview>>(
-    effectiveExpId ? `${root}/v04/experiments/${effectiveExpId}/runs?limit=50&offset=0` : '',
-    refreshKey,
-  )
-  const runs = runsRemote.value?.items ?? []
+  // Paginated runs for active experiment (V0.4 nextOffset protocol)
+  const [runs, setRuns] = useState<RunOverview[]>([])
+  const [runsNextOffset, setRunsNextOffset] = useState<number | null>(null)
+  const [runsLoaded, setRunsLoaded] = useState(false)
+  const [runsLoadingMore, setRunsLoadingMore] = useState(false)
+  const [runsError, setRunsError] = useState('')
+  const runsReqRef = useRef(0)
+
+  async function fetchRunsPage(expId: string, offset: number, append: boolean) {
+    const reqId = ++runsReqRef.current
+    if (append) setRunsLoadingMore(true)
+    else setRunsError('')
+    try {
+      const page = await request<PageResult<RunOverview>>(`${root}/v04/experiments/${expId}/runs?limit=50&offset=${offset}`)
+      if (reqId !== runsReqRef.current) return
+      setRuns(prev => mergePagedItems(prev, page.items, append))
+      setRunsNextOffset(page.nextOffset)
+      setRunsLoaded(true)
+    } catch (err) {
+      if (reqId !== runsReqRef.current) return
+      setRunsError(err instanceof Error ? err.message : '读取运行记录失败')
+      setRunsLoaded(true)
+    } finally {
+      if (reqId === runsReqRef.current) setRunsLoadingMore(false)
+    }
+  }
+
+  useEffect(() => {
+    runsReqRef.current += 1
+    setRuns([])
+    setRunsNextOffset(null)
+    setRunsLoaded(false)
+    setRunsError('')
+    if (!effectiveExpId) return
+    void fetchRunsPage(effectiveExpId, 0, false)
+  }, [root, effectiveExpId, refreshKey])
+
   const effectiveRunId = runs.some(r => r.id === selectedRunId) ? selectedRunId : (runs[0]?.id ?? '')
 
   const runDetailRemote = useRemote<RunDetail>(
@@ -370,15 +433,43 @@ function SimulationWorkbench({
   )
   const review = reviewRemote.value
 
-  // Fetch versions of selected saved rule set for run form
+  // Paginated versions of selected saved rule set for run form (V0.4 nextOffset protocol)
   const effectiveSavedSetId = ruleSets.some(s => s.id === savedSetId) ? savedSetId : (ruleSets[0]?.id ?? '')
-  const savedSetDetail = useRemote<RuleSetDetail>(
-    ruleSource === 'saved' && effectiveSavedSetId ? `${root}/v04/rule-sets/${effectiveSavedSetId}?limit=50&offset=0` : '',
-    refreshKey,
-  )
-  const effectiveSavedVerId = savedSetDetail.value?.items.some(v => v.id === savedVerId)
+  const [savedVerItems, setSavedVerItems] = useState<RuleVersionSummary[]>([])
+  const [savedVerNextOffset, setSavedVerNextOffset] = useState<number | null>(null)
+  const [savedVerLoadingMore, setSavedVerLoadingMore] = useState(false)
+  const [savedVerError, setSavedVerError] = useState('')
+  const savedVerReqRef = useRef(0)
+
+  async function fetchSavedVersionsPage(setId: string, offset: number, append: boolean) {
+    const reqId = ++savedVerReqRef.current
+    if (append) setSavedVerLoadingMore(true)
+    else setSavedVerError('')
+    try {
+      const page = await request<RuleSetDetail>(`${root}/v04/rule-sets/${setId}?limit=50&offset=${offset}`)
+      if (reqId !== savedVerReqRef.current) return
+      setSavedVerItems(prev => mergePagedItems(prev, page.items, append))
+      setSavedVerNextOffset(page.nextOffset)
+    } catch (err) {
+      if (reqId !== savedVerReqRef.current) return
+      setSavedVerError(err instanceof Error ? err.message : '读取规则版本失败')
+    } finally {
+      if (reqId === savedVerReqRef.current) setSavedVerLoadingMore(false)
+    }
+  }
+
+  useEffect(() => {
+    savedVerReqRef.current += 1
+    setSavedVerItems([])
+    setSavedVerNextOffset(null)
+    setSavedVerError('')
+    if (ruleSource !== 'saved' || !effectiveSavedSetId) return
+    void fetchSavedVersionsPage(effectiveSavedSetId, 0, false)
+  }, [root, ruleSource, effectiveSavedSetId, refreshKey])
+
+  const effectiveSavedVerId = savedVerItems.some(v => v.id === savedVerId)
     ? savedVerId
-    : (savedSetDetail.value?.items[0]?.id ?? '')
+    : (savedVerItems[0]?.id ?? '')
 
   useEffect(() => { setRepro(undefined) }, [effectiveRunId, effectiveExpId])
 
@@ -902,17 +993,33 @@ function SimulationWorkbench({
                       )}
                     </>}
 
-                    {ruleSource === 'saved' && (ruleSets.length ? <div className="pair">
-                      <label>选择规则集
-                        <select value={effectiveSavedSetId} onChange={e => { setSavedSetId(e.target.value); setSavedVerId('') }}>
-                          {ruleSets.map(s => <option key={s.id} value={s.id}>{s.name}（最新 v{s.latestVersion}）</option>)}
-                        </select>
-                      </label>
-                      <label>规则版本
-                        <select value={effectiveSavedVerId} onChange={e => setSavedVerId(e.target.value)}>
-                          {(savedSetDetail.value?.items ?? []).map(v => <option key={v.id} value={v.id}>v{v.version}</option>)}
-                        </select>
-                      </label>
+                    {ruleSource === 'saved' && (ruleSets.length ? <div className="v03-shell" style={{ gap: 8 }}>
+                      <div className="pair">
+                        <label>选择规则集（已加载 {ruleSets.length}）
+                          <select value={effectiveSavedSetId} onChange={e => { setSavedSetId(e.target.value); setSavedVerId('') }}>
+                            {ruleSets.map(s => <option key={s.id} value={s.id}>{s.name}（最新 v{s.latestVersion}）</option>)}
+                          </select>
+                        </label>
+                        <label>规则版本（已加载 {savedVerItems.length}）
+                          <select value={effectiveSavedVerId} onChange={e => setSavedVerId(e.target.value)}>
+                            {savedVerItems.map(v => <option key={v.id} value={v.id}>v{v.version}</option>)}
+                          </select>
+                        </label>
+                      </div>
+                      {(ruleSetsNextOffset !== null || savedVerNextOffset !== null) && <div className="wrap">
+                        {ruleSetsNextOffset !== null && (
+                          <button type="button" className="quiet" disabled={ruleSetsLoadingMore} onClick={() => void fetchRuleSetsPage(ruleSetsNextOffset, true)}>
+                            {ruleSetsLoadingMore ? '加载规则集中…' : '加载更多规则集'}
+                          </button>
+                        )}
+                        {savedVerNextOffset !== null && effectiveSavedSetId && (
+                          <button type="button" className="quiet" disabled={savedVerLoadingMore} onClick={() => void fetchSavedVersionsPage(effectiveSavedSetId, savedVerNextOffset, true)}>
+                            {savedVerLoadingMore ? '加载版本中…' : '加载更多版本'}
+                          </button>
+                        )}
+                      </div>}
+                      {ruleSetsError && <p role="alert" className="warning">{ruleSetsError}</p>}
+                      {savedVerError && <p role="alert" className="warning">{savedVerError}</p>}
                     </div> : <p>尚未保存规则集，请先到「规则与模板库」创建，或改用内置模板。</p>)}
 
                     {ruleSource === 'inline' && (pro ? (
@@ -1019,9 +1126,16 @@ function SimulationWorkbench({
               </div>
 
               <div className="v03-card" aria-label="运行记录列表">
-                <h3>运行记录（{runs.length}）</h3>
-                <RemoteStatus error={runsRemote.error} ready={!!runsRemote.value} retry={runsRemote.refresh} />
-                {runs.length ? (
+                <div className="wrap between">
+                  <h3 style={{ margin: 0 }}>运行记录（{runs.length}{runsNextOffset !== null ? '+' : ''}）</h3>
+                  {runsNextOffset !== null && effectiveExpId && (
+                    <button type="button" className="quiet" disabled={runsLoadingMore} onClick={() => void fetchRunsPage(effectiveExpId, runsNextOffset, true)}>
+                      {runsLoadingMore ? '正在加载…' : '加载更多运行记录'}
+                    </button>
+                  )}
+                </div>
+                <RemoteStatus error={runsError} ready={runsLoaded} retry={() => effectiveExpId && void fetchRunsPage(effectiveExpId, 0, false)} />
+                {runs.length ? <>
                   <div className="wrap">
                     {runs.map(r => (
                       <button
@@ -1045,7 +1159,12 @@ function SimulationWorkbench({
                       </button>
                     ))}
                   </div>
-                ) : runsRemote.value && <p>尚无运行记录，点击上方「启动新推演」开始第一次试算。</p>}
+                  {runsNextOffset !== null && effectiveExpId && (
+                    <button type="button" disabled={runsLoadingMore} onClick={() => void fetchRunsPage(effectiveExpId, runsNextOffset, true)}>
+                      {runsLoadingMore ? '正在加载…' : '加载更多运行记录'}
+                    </button>
+                  )}
+                </> : runsLoaded && <p>尚无运行记录，点击上方「启动新推演」开始第一次试算。</p>}
               </div>
 
               {activeRun && <div className="v03-card" aria-label="运行详情与差异审批">
