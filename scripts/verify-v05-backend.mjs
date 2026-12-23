@@ -170,9 +170,13 @@ try {
   assert.equal((await json('/projects/import', broken, 422)).code, 'INVALID_PROJECT_IMPORT')
   assert.equal((await json('/projects')).length, 1)
 
+  const rehearsal = await json('/projects/import/preview', createReadStream(file), 200)
+  assert.equal(rehearsal.counts.attachments, 4)
+  assert.equal((await json('/projects')).length, 1)
   const importStart = performance.now()
   const copy = await json('/projects/import', createReadStream(file))
   const imported = performance.now()
+  assert.deepEqual(copy.counts, rehearsal.counts)
   assert.notEqual(copy.projectId, worldId)
   assert.equal(copy.counts.attachments, 4)
   checkDocuments(copy.projectId, digest)
