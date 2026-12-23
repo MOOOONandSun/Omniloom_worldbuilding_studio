@@ -44,9 +44,6 @@ export function registerBackups(api: FastifyInstance) {
     const gen = generationOf(key)
     const path = request.url.split('?')[0]
     reply.header(databaseGenerationHeader, gen)
-    if (request.publicSpace) {
-      pending.set(request, gen)
-    }
     if (request.method === 'GET' || request.method === 'HEAD' ||
       path === '/api/session/login' || path === '/api/session/logout') return
     const supplied = request.headers[databaseGenerationHeader]
