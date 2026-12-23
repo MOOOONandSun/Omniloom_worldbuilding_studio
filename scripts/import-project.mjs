@@ -5,7 +5,9 @@ import { basename, isAbsolute, relative, resolve, sep } from 'node:path'
 import { Readable } from 'node:stream'
 import { fileURLToPath } from 'node:url'
 
-const usage = '用法：node scripts/import-project.mjs "本机单世界 JSON 文件路径"\n请先启动织界本机服务。默认端口 4310，可通过 OMNILOOM_PORT 指定。'
+const usage = '用法：node scripts/import-project.mjs [--check] "本机单世界 JSON 文件路径"\n加 --check 只演练校验，不导入。省略该选项会正式导入。\n请先启动织界本机服务。默认端口 4310，可通过 OMNILOOM_PORT 指定。'
+const checkOnly = process.argv[2] === '--check'
+const previewPath = '/api/projects/import/preview'
 const generationHeader = 'x-omniloom-generation'
 const maxBytes = 128 * 1024 * 1024
 const defaultData = fileURLToPath(new URL('../data/', import.meta.url))
@@ -40,6 +42,10 @@ function localRequest(port, path, { file, generation, discard = false } = {}) {
     const req = request({ hostname: '127.0.0.1', port, path, agent: false,
       method: file ? 'POST' : 'GET', headers }, async res => {
       try {
+        if (path === previewPath && [404, 405].includes(res.statusCode)) {
+          res.resume()
+          throw Error('本机服务不支持导入演练，请升级织界后重试。')
+        }
         if (res.statusCode >= 300 && res.statusCode < 400) {
           res.resume()
           throw Error('服务返回跳转，已停止请求。请检查本机织界端口。')
@@ -67,7 +73,7 @@ function localRequest(port, path, { file, generation, discard = false } = {}) {
       }
     })
     req.on('error', reject)
-    req.setTimeout(600_000, () => req.destroy(Error('服务响应超时。请先在织界核对导入结果，再决定是否重试。')))
+    req.setTimeout(600_000, () => req.destroy(Error(checkOnly ? '演练响应超时。' : '服务响应超时。请先在织界核对导入结果，再决定是否重试。')))
     if (file) {
       const stream = Readable.fromWeb(file.stream())
       stream.on('error', error => req.destroy(error))
@@ -83,6 +89,7 @@ async function main() {
     console.log(usage)
     return
   }
+  if (checkOnly) args.shift()
   if (args.length !== 1 || args[0].startsWith('-')) throw Error(usage)
   const file = await loadFile(args[0])
   const rawPort = process.env.OMNILOOM_PORT ?? '4310'
@@ -97,7 +104,19 @@ async function main() {
   const projects = await localRequest(port, '/api/projects', { discard: true })
   const generation = projects.headers[generationHeader]
   if (typeof generation !== 'string' || !generation) throw Error('缺少数据库代次，请启动支持单世界导入的本机服务。')
-  const result = await localRequest(port, '/api/projects/import', { file, generation })
+  const result = await localRequest(port, checkOnly ? previewPath : '/api/projects/import', { file, generation })
+  if (checkOnly) {
+    const { name, version, sourceSchemaVersion, schemaVersion, counts } = result.data ?? {}
+    if (result.status !== 200 || typeof name !== 'string' ||
+        ![version, sourceSchemaVersion, schemaVersion].every(Number.isSafeInteger) ||
+        counts?.worlds !== 1 || !Object.values(counts).every(n => Number.isSafeInteger(n) && n >= 0)) {
+      throw Error('无法确认演练结果，请检查本机服务版本。')
+    }
+    const rows = Object.values(counts).reduce((sum, n) => sum + n, 0)
+    console.log('演练通过，未导入。世界观 ' + JSON.stringify(name) + '，JSON v' + version +
+      '，数据库版本 ' + sourceSchemaVersion + ' → ' + schemaVersion + '，共 ' + rows + ' 条业务记录。')
+    return
+  }
   if (result.status !== 201 || typeof result.data?.projectId !== 'string') {
     throw Error('导入结果无法确认，请在项目列表核对后再继续。')
   }
@@ -111,6 +130,6 @@ main().catch(error => {
     ENOENT: '找不到指定文件，请核对本机文件路径。',
     EACCES: '无法读取指定文件，请检查文件权限。',
   }[error?.code] ?? (error instanceof Error ? error.message : '操作失败，请检查本机服务和文件。')
-  console.error('导入失败。' + message)
+  console.error((checkOnly ? '演练失败，未导入。' : '导入失败。') + message)
   process.exitCode = 1
 })

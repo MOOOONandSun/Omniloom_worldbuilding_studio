@@ -38,7 +38,8 @@ export async function registerProjects(app: FastifyInstance) {
       const isLogout = request.method === 'POST' && path === '/api/session/logout'
       if (request.method !== 'DELETE' && !isLogout) {
         const type = request.headers['content-type']?.split(';')[0]?.trim().toLowerCase()
-        const binaryImport = request.method === 'POST' && path === '/api/projects/import' && type === 'application/octet-stream'
+        const binaryImport = request.method === 'POST' && type === 'application/octet-stream' &&
+          (path === '/api/projects/import' || path === '/api/projects/import/preview')
         if (type !== 'application/json' && !binaryImport) {
           return reply.code(415).send({ code: 'JSON_REQUIRED', message: '写入请求须使用 application/json' })
         }

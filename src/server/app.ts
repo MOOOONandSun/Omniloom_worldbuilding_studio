@@ -142,6 +142,8 @@ export function createApp(options: CreateAppOptions = {}) {
           if (!session || session.spaceId !== request.publicSpace?.spaceId) {
             return reply.code(401).send({ code: 'AUTH_REQUIRED', message: '请先输入测试邀请码进入你的独立空间' })
           }
+          // Import previews use temporary databases only, even on the first visit.
+          if (request.method === 'POST' && request.routeOptions.url === '/api/projects/import/preview') return
           request.db = publicSpaces.getDatabase(session.spaceId)
         })
       }
