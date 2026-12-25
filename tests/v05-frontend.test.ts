@@ -8,12 +8,14 @@ import {
 } from '../src/client/api'
 import { buildHash, parseHash } from '../src/client/router'
 import { mergePagedItems } from '../src/client/v04/types'
-import { downloadProjectExport, importProjectBinary } from '../src/client/v05/api'
+import { downloadProjectExport, importProjectBinary, previewProjectImportBinary } from '../src/client/v05/api'
 import {
   formatBytes,
   friendlyAttachmentError,
   friendlyTransferError,
   MAX_ATTACHMENT_BYTES,
+  parseImportPreviewPayload,
+  parseImportResultPayload,
   stripDataUrlPrefix,
   validateAttachmentFile,
   validateAttachmentFilename,
@@ -181,5 +183,192 @@ describe('V0.4 pagination merge and V0.5 attachments route', () => {
     const route = parseHash(`#/world/${wid}/attachments`)
     expect(route).toEqual({ kind: 'world', worldId: wid, inner: { section: 'attachments' } })
     expect(buildHash(route)).toBe(`#/world/${wid}/attachments`)
+  })
+})
+
+describe('V1.0 import preview rehearsal client and payload guards', () => {
+  it('validates import preview vs formal import payloads strictly without mixing them', () => {
+    const preview = parseImportPreviewPayload({
+      name: '样例世界',
+      version: 6,
+      sourceSchemaVersion: 8,
+      schemaVersion: 9,
+      counts: { worlds: 1, entities: 2, documents: 1, events: 0, attachments: 0 },
+    })
+    expect(preview).not.toBeNull()
+    expect(preview?.sourceSchemaVersion).toBe(8)
+
+    // Preview payload must NEVER pass formal import validation, and formal import payload must NEVER pass preview validation
+    expect(parseImportResultPayload(preview)).toBeNull()
+    const formal = parseImportResultPayload({
+      projectId: 'p-123',
+      mainBranchId: 'b-456',
+      name: '样例世界',
+      schemaVersion: 9,
+      counts: { entities: 2, documents: 1, events: 0, attachments: 0 },
+    })
+    expect(formal).not.toBeNull()
+    expect(parseImportPreviewPayload({ ...preview, projectId: 'p-123' })).toBeNull()
+
+    // Negative or non-integer counts are rejected
+    expect(parseImportPreviewPayload({ ...preview, counts: { entities: -1 } })).toBeNull()
+    expect(parseImportResultPayload({ ...formal, counts: { entities: 1.5 } })).toBeNull()
+  })
+
+  it('sends raw binary to /api/projects/import/preview and enforces HTTP 200', async () => {
+    setPageGeneration('gen-v1')
+    const blob = new Blob(['{"application":"omniloom"}'], { type: 'application/json' })
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      expect(String(input)).toBe('/api/projects/import/preview')
+      expect(init?.method).toBe('POST')
+      expect(init?.redirect).toBe('error')
+      const headers = new Headers(init?.headers)
+      expect(headers.get('content-type')).toBe('application/octet-stream')
+      expect(headers.get('x-omniloom-write')).toBe('1')
+      expect(headers.get('x-omniloom-generation')).toBe('gen-v1')
+      return new Response(JSON.stringify({
+        name: '旧版世界',
+        version: 5,
+        sourceSchemaVersion: 7,
+        schemaVersion: 9,
+        counts: { worlds: 1, entities: 3, documents: 2, events: 1, attachments: 0 },
+      }), {
+        status: 200,
+        headers: { 'content-type': 'application/json', 'x-omniloom-generation': 'gen-v1' },
+      })
+    })
+    globalThis.fetch = fetchMock as unknown as typeof fetch
+
+    const summary = await previewProjectImportBinary(blob)
+    expect(summary.name).toBe('旧版世界')
+    expect(summary.version).toBe(5)
+    expect(summary.counts.entities).toBe(3)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('rejects 404/405 preview as PREVIEW_UNSUPPORTED without calling formal import', async () => {
+    setPageGeneration('gen-v1')
+    const urls: string[] = []
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      urls.push(String(input))
+      return new Response(JSON.stringify({ message: 'Not Found' }), { status: 404 })
+    }) as unknown as typeof fetch
+
+    await expect(previewProjectImportBinary(new Blob(['{}']))).rejects.toMatchObject({
+      code: 'PREVIEW_UNSUPPORTED',
+      status: 404,
+    })
+    expect(urls).toEqual(['/api/projects/import/preview'])
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      urls.push(String(input))
+      return new Response(null, { status: 405 })
+    }) as unknown as typeof fetch
+
+    await expect(previewProjectImportBinary(new Blob(['{}']))).rejects.toMatchObject({
+      code: 'PREVIEW_UNSUPPORTED',
+      status: 405,
+    })
+    expect(urls).toEqual(['/api/projects/import/preview', '/api/projects/import/preview'])
+  })
+
+  it('rejects wrong 2xx status codes and missing page generation cleanly', async () => {
+    await expect(previewProjectImportBinary(new Blob(['{}']))).rejects.toMatchObject({
+      code: 'GENERATION_MISSING',
+    })
+    await expect(importProjectBinary(new Blob(['{}']))).rejects.toMatchObject({
+      code: 'GENERATION_MISSING',
+    })
+
+    setPageGeneration('gen-v1')
+    // Preview returning 201 must fail
+    globalThis.fetch = vi.fn(async () => new Response(JSON.stringify({
+      name: '测试', version: 7, sourceSchemaVersion: 9, schemaVersion: 9, counts: { worlds: 1 },
+    }), { status: 201, headers: { 'x-omniloom-generation': 'gen-v1' } })) as unknown as typeof fetch
+    await expect(previewProjectImportBinary(new Blob(['{}']))).rejects.toMatchObject({ code: 'INVALID_RESPONSE' })
+
+    // Formal import returning 200 must fail
+    globalThis.fetch = vi.fn(async () => new Response(JSON.stringify({
+      projectId: 'p-1', mainBranchId: 'b-1', name: '测试', schemaVersion: 9, counts: { worlds: 1 },
+    }), { status: 200, headers: { 'x-omniloom-generation': 'gen-v1' } })) as unknown as typeof fetch
+    await expect(importProjectBinary(new Blob(['{}']))).rejects.toMatchObject({ code: 'INVALID_RESPONSE' })
+  })
+
+  it('tailors preview error guidance so read-only checks do not warn about duplicate worlds', () => {
+    const unsupported = friendlyTransferError('PREVIEW_UNSUPPORTED', '', false, 'preview')
+    expect(unsupported.summary).toContain('不支持')
+    expect(unsupported.hint).toContain('不会自动')
+
+    const abortedPreview = friendlyTransferError('ABORTED', '已取消文件检查', false, 'preview')
+    expect(abortedPreview.hint).toContain('不会修改数据库')
+    expect(abortedPreview.hint).not.toContain('重复')
+  })
+
+  it('enforces exact URL pathname, exact status, and 404/405 handling on the browser XHR branch', async () => {
+    setPageGeneration('gen-xhr')
+    const origWindow = (globalThis as { window?: unknown }).window
+    const origXhr = (globalThis as { XMLHttpRequest?: unknown }).XMLHttpRequest
+    let mockResponse = { status: 200, url: 'http://127.0.0.1:4310/api/projects/import/preview', text: '', gen: 'gen-xhr' }
+
+    class MockXHR {
+      status = 0
+      responseURL = ''
+      responseText = ''
+      timeout = 0
+      upload: { onprogress?: (e: unknown) => void; onload?: () => void } = {}
+      onload?: () => void
+      onerror?: () => void
+      ontimeout?: () => void
+      onabort?: () => void
+      headers = new Map<string, string>()
+      open(_method: string, _url: string) {}
+      setRequestHeader(k: string, v: string) { this.headers.set(k.toLowerCase(), v) }
+      getResponseHeader(k: string) { return k.toLowerCase() === 'x-omniloom-generation' ? mockResponse.gen : null }
+      abort() { this.onabort?.() }
+      send() {
+        this.status = mockResponse.status
+        this.responseURL = mockResponse.url
+        this.responseText = mockResponse.text
+        queueMicrotask(() => this.onload?.())
+      }
+    }
+
+    ;(globalThis as { window?: unknown }).window = { location: { origin: 'http://127.0.0.1:4310' } }
+    ;(globalThis as { XMLHttpRequest?: unknown }).XMLHttpRequest = MockXHR
+    try {
+      // 1. Formal import redirected to /api/projects/import/preview must be blocked (exact pathname, not prefix!)
+      mockResponse = {
+        status: 201,
+        url: 'http://127.0.0.1:4310/api/projects/import/preview',
+        text: JSON.stringify({ projectId: 'p-1', mainBranchId: 'b-1', name: '误跳', schemaVersion: 9, counts: {} }),
+        gen: 'gen-xhr',
+      }
+      await expect(importProjectBinary(new Blob(['{}']))).rejects.toMatchObject({ code: 'REDIRECT_BLOCKED' })
+
+      // 2. Preview 404 on XHR returns PREVIEW_UNSUPPORTED
+      mockResponse = {
+        status: 404,
+        url: 'http://127.0.0.1:4310/api/projects/import/preview',
+        text: JSON.stringify({ message: 'Not Found' }),
+        gen: 'gen-xhr',
+      }
+      await expect(previewProjectImportBinary(new Blob(['{}']))).rejects.toMatchObject({ code: 'PREVIEW_UNSUPPORTED', status: 404 })
+
+      // 3. Valid XHR preview 200 succeeds with exact URL & payload validation
+      mockResponse = {
+        status: 200,
+        url: 'http://127.0.0.1:4310/api/projects/import/preview',
+        text: JSON.stringify({ name: 'XHR世界', version: 7, sourceSchemaVersion: 9, schemaVersion: 9, counts: { worlds: 1, entities: 4 } }),
+        gen: 'gen-xhr',
+      }
+      const res = await previewProjectImportBinary(new Blob(['{}']))
+      expect(res.name).toBe('XHR世界')
+      expect(res.counts.entities).toBe(4)
+    } finally {
+      if (origWindow === undefined) delete (globalThis as { window?: unknown }).window
+      else (globalThis as { window?: unknown }).window = origWindow
+      if (origXhr === undefined) delete (globalThis as { XMLHttpRequest?: unknown }).XMLHttpRequest
+      else (globalThis as { XMLHttpRequest?: unknown }).XMLHttpRequest = origXhr
+    }
   })
 })

@@ -30,6 +30,71 @@ export interface ExportPreview {
   canReimport: boolean
 }
 
+export interface ProjectImportPreview {
+  name: string
+  version: number
+  sourceSchemaVersion: number
+  schemaVersion: number
+  counts: Record<string, number>
+}
+
+function isNonNegativeInt(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0
+}
+
+function parseNonNegativeCounts(raw: unknown): Record<string, number> | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const out: Record<string, number> = {}
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (!isNonNegativeInt(value)) return null
+    out[key] = value
+  }
+  return out
+}
+
+export function parseImportPreviewPayload(raw: unknown): ProjectImportPreview | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const obj = raw as Record<string, unknown>
+  if ('projectId' in obj && obj.projectId !== undefined) return null
+  if (typeof obj.name !== 'string' || !obj.name.length) return null
+  if (!isNonNegativeInt(obj.version) || obj.version < 1) return null
+  if (!isNonNegativeInt(obj.sourceSchemaVersion) || obj.sourceSchemaVersion < 1) return null
+  if (!isNonNegativeInt(obj.schemaVersion) || obj.schemaVersion < 1) return null
+  const counts = parseNonNegativeCounts(obj.counts)
+  if (!counts) return null
+  return {
+    name: obj.name,
+    version: obj.version,
+    sourceSchemaVersion: obj.sourceSchemaVersion,
+    schemaVersion: obj.schemaVersion,
+    counts,
+  }
+}
+
+export function parseImportResultPayload(raw: unknown): {
+  projectId: string
+  mainBranchId: string
+  name: string
+  schemaVersion: number
+  counts: Record<string, number>
+} | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const obj = raw as Record<string, unknown>
+  if (typeof obj.projectId !== 'string' || !obj.projectId.trim()) return null
+  if (typeof obj.mainBranchId !== 'string' || !obj.mainBranchId.trim()) return null
+  if (typeof obj.name !== 'string' || !obj.name.length) return null
+  if (!isNonNegativeInt(obj.schemaVersion) || obj.schemaVersion < 1) return null
+  const counts = parseNonNegativeCounts(obj.counts)
+  if (!counts) return null
+  return {
+    projectId: obj.projectId,
+    mainBranchId: obj.mainBranchId,
+    name: obj.name,
+    schemaVersion: obj.schemaVersion,
+    counts,
+  }
+}
+
 export interface AttachmentRecord {
   id: string
   ownerType: AttachmentOwnerType
@@ -210,9 +275,20 @@ export function friendlyTransferError(
   code: string,
   message: string,
   pro: boolean,
+  context: 'preview' | 'import' | 'export' | 'backup' = 'import',
 ): { summary: string; hint?: string; suggestBackup?: boolean } {
   const clean = message.replaceAll('已归档', '已删除').replaceAll('归档', '删除')
   switch (code) {
+    case 'PREVIEW_UNSUPPORTED':
+      return {
+        summary: clean || '当前服务版本不支持导入前文件检查，尚未执行导入。',
+        hint: '请核对当前运行的织界版本，或由你主动决定是否直接点击「直接导入为新世界」。系统不会自动改为正式导入。',
+      }
+    case 'GENERATION_MISSING':
+      return {
+        summary: clean || '尚未获取当前数据库状态，无法校验或提交文件。',
+        hint: '请先刷新页面重新连接当前空间，再继续操作。',
+      }
     case 'PROJECT_TRANSFER_LIMIT':
       return {
         summary: clean || '该世界观超出单世界导入导出容量上限（128 MiB 或 20 万行）。',
@@ -227,7 +303,7 @@ export function friendlyTransferError(
       }
     case 'INVALID_PROJECT_IMPORT':
       return {
-        summary: clean || '单世界 JSON 文件校验未通过，未新增世界观。',
+        summary: clean || (context === 'preview' ? '单世界 JSON 文件检查未通过，未修改任何世界观。' : '单世界 JSON 文件校验未通过，未新增世界观。'),
         hint: '请确认文件未截断、未被手动改坏，且版本为受支持的织界单世界导出文件（v1–v7）。原文件不会被修改。',
       }
     case 'LOCAL_EXPORT_REQUIRED':
@@ -237,7 +313,7 @@ export function friendlyTransferError(
       }
     case 'RESTORED':
       return {
-        summary: clean || '服务已重启或整库已恢复，当前页面已过期。',
+        summary: clean || (context === 'preview' ? '服务已重启或整库已恢复，已清除过期的文件检查摘要。' : '服务已重启或整库已恢复，当前页面已过期。'),
         hint: '请先保留并复制页面中尚未保存的内容，然后重新载入工作台。',
       }
     case 'PREVIEW_CHANGED':
@@ -258,7 +334,9 @@ export function friendlyTransferError(
     case 'TRANSFER_UNCERTAIN':
       return {
         summary: clean,
-        hint: '请先点击「刷新列表」确认目标世界是否已经生成，切勿在未核对前直接重复提交。',
+        hint: context === 'preview'
+          ? '只检查文件不会修改数据库，你可以随时重新检查。'
+          : '请先点击「刷新世界列表核对」确认目标世界是否已经生成，切勿在未核对前直接重复提交。',
       }
     default:
       return {

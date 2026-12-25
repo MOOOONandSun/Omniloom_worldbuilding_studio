@@ -47,6 +47,10 @@
 
 完成 F21 前后端统一升级与联合验收：增量迁移 `009`（schema v9），单世界 JSON v7 原始二进制流式导入导出（上限 128 MiB / 20 万业务行，兼容 v1–v7，附导出预检与实时进度/取消）、本地图片/头像/封面/普通附件与回收站（PNG/JPEG/WebP/PDF/UTF-8 TXT，单件 1 B–10 MiB）、两步安全换图与失败一键恢复，以及 V0.4 推演沙盒分页补齐。142 项自动化测试、全量离线构建及 V0.2–V0.5 隔离 HTTP/浏览器端到端验收全部通过。详见 [V0.5 后端 API](docs/v0.5-backend-api.md)、[V0.5 后端交付](docs/releases/v0.5-backend.md) 与 [V0.5 前端交付](docs/releases/v0.5-frontend.md)。
 
+## 2026-12-25 · V1.0 本地 Web 稳定版
+
+完成 V1.0 稳定化与全量回归发布（版本 `1.0.0`，沿用 schema v9 与单世界 JSON v7，零新增迁移）：新增无副作用的单世界导入前检查（`POST /api/projects/import/preview`、CLI `--check` 与工作台「只检查文件 / 直接导入为新世界」分流），修复独立空间会话与在途写入代次绑定，解耦 `201` 导入回执与列表刷新失败，补齐七代存储/导出格式（schema v3–v9 / JSON v1–v7）兼容回归与跨标签页/多空间恢复隔离。20 个测试文件共 158 项单测、独立只读审查放行及 V0.2–V1.0 全部隔离 HTTP/Chrome 端到端验收通过。详见 [V1.0 后端 API](docs/v1.0-backend-api.md)、[V1.0 后端交付](docs/releases/v1.0-backend.md) 与 [V1.0 前端交付](docs/releases/v1.0-frontend.md)。
+
 ## 后续外观计划
 
 通用默认界面保持题材中立。[F24 项目外观模板与自定义](FEATURES.md#f24-项目外观模板与自定义)已列入后续计划，具体版本另行评审。该项不改变 V0.1 的范围、F01 的内容模板或当前出口条件。

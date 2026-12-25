@@ -91,6 +91,45 @@
   border: 1px solid var(--warn-border);
 }
 
+.transfer-badge.is-preview {
+  background: var(--soft);
+  color: var(--accent-ink);
+  border: 1px solid var(--accent-border);
+}
+
+.transfer-staged {
+  margin-top: 10px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface-alt);
+  display: grid;
+  gap: 8px;
+}
+
+.transfer-staged-meta {
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+
+.transfer-staged-meta strong {
+  font-size: 14px;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.transfer-staged-meta small {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+.transfer-import-preview {
+  border-color: var(--accent-border);
+  background: color-mix(in srgb, var(--soft) 55%, var(--surface));
+}
+
 .transfer-actions {
   margin-top: 10px;
 }

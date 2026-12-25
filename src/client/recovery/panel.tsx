@@ -1,18 +1,18 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { BackupList, BackupProject, BackupRecord, RestorePreview, RestoreResult } from '../../shared/backups'
 import type { Project } from '../../shared/projects'
-import { parseErrorResponse, RequestError, studioFetch } from '../api'
+import { formatErrorMessage, parseErrorResponse, RequestError, studioFetch } from '../api'
 import { distinguish } from '../guide'
 import type { Run } from '../main'
 import type { ProjectImportResult } from '../v03/types'
-import { downloadProjectExport, fetchExportPreview, importProjectBinary } from '../v05/api'
+import { downloadProjectExport, fetchExportPreview, importProjectBinary, previewProjectImportBinary } from '../v05/api'
 import {
   formatBytes,
   formatCount,
   friendlyTransferError,
   MAX_PROJECT_TRANSFER_BYTES,
 } from '../v05/types'
-import type { ExportPreview } from '../v05/types'
+import type { ExportPreview, ProjectImportPreview } from '../v05/types'
 import './panel.css'
 
 async function backupRequest<T>(path: string, body?: object, timeoutMs = 180_000): Promise<T> {
@@ -50,10 +50,30 @@ interface TransferErrorState {
   suggestBackup?: boolean
 }
 
-export function BackupPanel({ projects, pro, publicMode = false, run, refresh, onOpenProject, onRestored }: {
+function sumCounts(counts: Record<string, number>): number {
+  let total = 0
+  for (const value of Object.values(counts)) {
+    if (Number.isFinite(value) && value > 0) total += value
+  }
+  return total
+}
+
+export function BackupPanel({
+  projects,
+  pro,
+  publicMode = false,
+  spaceScope = 'local',
+  restoredElsewhere = false,
+  run,
+  refresh,
+  onOpenProject,
+  onRestored,
+}: {
   projects: Project[]
   pro: boolean
   publicMode?: boolean
+  spaceScope?: string
+  restoredElsewhere?: boolean
   run: Run
   refresh: () => Promise<void>
   onOpenProject?: (projectId: string) => void
@@ -79,14 +99,20 @@ export function BackupPanel({ projects, pro, publicMode = false, run, refresh, o
   const [exportProgress, setExportProgress] = useState<{ loaded: number; total: number | null }>()
   const exportAbortRef = useRef<AbortController | null>(null)
 
-  // Raw binary import state
-  const [importing, setImporting] = useState(false)
+  // Raw binary check & import state
+  const [selectedFile, setSelectedFile] = useState<File | null>(null)
+  const [importMode, setImportMode] = useState<'idle' | 'checking' | 'importing'>('idle')
   const [importProgress, setImportProgress] = useState<{ phase: 'uploading' | 'processing'; loaded: number; total: number }>()
-  const [importError, setImportError] = useState<TransferErrorState>()
+  const [importPreview, setImportPreview] = useState<{ file: File; summary: ProjectImportPreview }>()
+  const [importError, setImportError] = useState<TransferErrorState & { mode: 'preview' | 'import' }>()
   const [imported, setImported] = useState<ProjectImportResult>()
+  const [importRefreshError, setImportRefreshError] = useState('')
+  const [refreshingList, setRefreshingList] = useState(false)
   const importAbortRef = useRef<AbortController | null>(null)
+  const importOpIdRef = useRef(0)
   const importInput = useRef<HTMLInputElement>(null)
   const backupHeadingRef = useRef<HTMLHeadingElement>(null)
+  const importBusy = importMode !== 'idle'
 
   const projectRows = useMemo(() => projects.map(p => ({ id: p.id, label: p.name })), [projects])
   const projectId = projects.some(item => item.id === selected) ? selected : projects[0]?.id
@@ -94,7 +120,20 @@ export function BackupPanel({ projects, pro, publicMode = false, run, refresh, o
   useEffect(() => () => {
     exportAbortRef.current?.abort()
     importAbortRef.current?.abort()
+    importOpIdRef.current += 1
   }, [])
+
+  useEffect(() => {
+    if (!restoredElsewhere) return
+    importOpIdRef.current += 1
+    importAbortRef.current?.abort()
+    importAbortRef.current = null
+    setImportMode('idle')
+    setImportProgress(undefined)
+    setImportPreview(undefined)
+    setPreview(undefined)
+    setConfirmation('')
+  }, [restoredElsewhere])
 
   // Auto-load export preview when panel is open and selected project changes
   useEffect(() => {
@@ -125,7 +164,7 @@ export function BackupPanel({ projects, pro, publicMode = false, run, refresh, o
         }
         const code = err instanceof RequestError ? err.code : 'REQUEST_FAILED'
         const msg = err instanceof Error ? err.message : '无法获取导出容量预检信息。'
-        setExportError({ code, ...friendlyTransferError(code, msg, pro) })
+        setExportError({ code, ...friendlyTransferError(code, msg, pro, 'export') })
       },
     )
     return () => {
@@ -174,58 +213,172 @@ export function BackupPanel({ projects, pro, publicMode = false, run, refresh, o
     exportAbortRef.current?.abort()
   }
 
-  async function handleImportFile(file: File | undefined) {
-    if (!file || importing) return
+  function clearSelectedImportFile() {
+    importOpIdRef.current += 1
+    setSelectedFile(null)
+    setImportPreview(undefined)
+    setImportError(undefined)
+    if (importInput.current) importInput.current.value = ''
+  }
+
+  function handleSelectImportFile(file: File | undefined) {
+    if (importBusy) return
+    importOpIdRef.current += 1
+    setImportPreview(undefined)
     setImportError(undefined)
     setImported(undefined)
+    setImportRefreshError('')
 
+    if (!file) {
+      setSelectedFile(null)
+      return
+    }
     if (file.size < 1) {
+      setSelectedFile(null)
       setImportError({
+        mode: 'preview',
         code: 'INVALID_PROJECT_IMPORT',
-        summary: '所选文件为空（0 字节），无法导入。',
+        summary: '所选文件为空（0 字节），无法检查或导入。',
         hint: '请重新选择有效的织界单世界 JSON 文件。',
       })
       if (importInput.current) importInput.current.value = ''
       return
     }
     if (file.size > MAX_PROJECT_TRANSFER_BYTES) {
+      setSelectedFile(null)
       setImportError({
+        mode: 'preview',
         code: 'PROJECT_TRANSFER_LIMIT',
         ...friendlyTransferError(
           'PROJECT_TRANSFER_LIMIT',
           `所选文件大小为 ${formatBytes(file.size)}，超过单世界导入上限（${formatBytes(MAX_PROJECT_TRANSFER_BYTES)}）。`,
           pro,
+          'import',
         ),
       })
       if (importInput.current) importInput.current.value = ''
       return
     }
+    setSelectedFile(file)
+  }
 
+  async function runImportCheck() {
+    if (!selectedFile || importBusy || exporting) return
+    const targetFile = selectedFile
+    const opId = ++importOpIdRef.current
     const controller = new AbortController()
     importAbortRef.current = controller
-    setImporting(true)
-    setImportProgress({ phase: 'uploading', loaded: 0, total: file.size })
+    setImportMode('checking')
+    setImportError(undefined)
+    setImportPreview(undefined)
+    setImported(undefined)
+    setImportRefreshError('')
+    setImportProgress({ phase: 'uploading', loaded: 0, total: targetFile.size })
     try {
-      const outcome = await importProjectBinary(file, {
+      const summary = await previewProjectImportBinary(targetFile, {
         signal: controller.signal,
-        onProgress: progress => setImportProgress(progress),
+        onProgress: progress => {
+          if (opId === importOpIdRef.current) setImportProgress(progress)
+        },
       })
-      await refresh()
-      setImported(outcome)
+      if (opId !== importOpIdRef.current) return
+      setImportPreview({ file: targetFile, summary })
     } catch (err) {
+      if (opId !== importOpIdRef.current) return
+      setImportPreview(undefined)
       if (err instanceof RequestError && err.code === 'AUTH_REQUIRED') return
       const code = err instanceof RequestError ? err.code : 'TRANSFER_UNCERTAIN'
-      const msg = err instanceof Error ? err.message : '导入失败，请核对文件后重试。'
-      setImportError({ code, ...friendlyTransferError(code, msg, pro) })
+      const msg = err instanceof Error ? err.message : '未能完成文件检查，请核对文件后重试。'
+      setImportError({
+        mode: 'preview',
+        code,
+        ...friendlyTransferError(code, msg, pro, 'preview'),
+      })
     } finally {
-      importAbortRef.current = null
-      setImporting(false)
-      setImportProgress(undefined)
-      if (importInput.current) importInput.current.value = ''
+      if (importAbortRef.current === controller) importAbortRef.current = null
+      if (opId === importOpIdRef.current) {
+        setImportMode('idle')
+        setImportProgress(undefined)
+      }
     }
   }
 
-  function cancelImport() {
+  async function runFormalImport() {
+    if (!selectedFile || importBusy || exporting) return
+    const targetFile = selectedFile
+    const opId = ++importOpIdRef.current
+    const controller = new AbortController()
+    importAbortRef.current = controller
+    setImportMode('importing')
+    setImportPreview(undefined)
+    setImportError(undefined)
+    setImported(undefined)
+    setImportRefreshError('')
+    setImportProgress({ phase: 'uploading', loaded: 0, total: targetFile.size })
+    try {
+      const outcome = await importProjectBinary(targetFile, {
+        signal: controller.signal,
+        onProgress: progress => {
+          if (opId === importOpIdRef.current) setImportProgress(progress)
+        },
+      })
+      if (opId !== importOpIdRef.current) return
+      // Formal 201 already succeeded: preserve new projectId & receipt before refreshing list.
+      setImported(outcome)
+      setSelectedFile(null)
+      setImportPreview(undefined)
+      if (importInput.current) importInput.current.value = ''
+      try {
+        await refresh()
+      } catch (refreshErr) {
+        if (opId === importOpIdRef.current) {
+          setImportRefreshError(
+            refreshErr instanceof Error && refreshErr.message
+              ? formatErrorMessage(refreshErr.message, pro)
+              : '世界列表刷新失败，请点击下方按钮仅刷新列表（无需重新导入）。',
+          )
+        }
+      }
+    } catch (err) {
+      if (opId !== importOpIdRef.current) return
+      if (err instanceof RequestError && (err.code === 'AUTH_REQUIRED' || err.code === 'RESTORED')) {
+        setImportPreview(undefined)
+        if (err.code === 'AUTH_REQUIRED') return
+      }
+      const code = err instanceof RequestError ? err.code : 'TRANSFER_UNCERTAIN'
+      const msg = err instanceof Error ? err.message : '导入失败，请核对文件后重试。'
+      setImportError({
+        mode: 'import',
+        code,
+        ...friendlyTransferError(code, msg, pro, 'import'),
+      })
+    } finally {
+      if (importAbortRef.current === controller) importAbortRef.current = null
+      if (opId === importOpIdRef.current) {
+        setImportMode('idle')
+        setImportProgress(undefined)
+      }
+    }
+  }
+
+  async function retryRefreshWorldList() {
+    if (refreshingList || importBusy) return
+    setRefreshingList(true)
+    try {
+      await refresh()
+      setImportRefreshError('')
+    } catch (err) {
+      setImportRefreshError(
+        err instanceof Error && err.message
+          ? formatErrorMessage(err.message, pro)
+          : '世界列表仍未刷新成功，请检查连接后重试（无需重新导入）。',
+      )
+    } finally {
+      setRefreshingList(false)
+    }
+  }
+
+  function cancelImportOp() {
     importAbortRef.current?.abort()
   }
 
@@ -255,8 +408,15 @@ export function BackupPanel({ projects, pro, publicMode = false, run, refresh, o
         reset()
         setResult(restored)
         setImported(undefined)
+        setImportRefreshError('')
+        setImportPreview(undefined)
+        setSelectedFile(null)
+        if (importInput.current) importInput.current.value = ''
+        importOpIdRef.current += 1
         setExportPreview(undefined)
-        try { localStorage.setItem('omniloom.restored', restored.safety.id) } catch { /* Storage may be blocked. */ }
+        try {
+          localStorage.setItem('omniloom.restored', JSON.stringify({ id: restored.safety.id, scope: spaceScope }))
+        } catch { /* Storage may be blocked. */ }
         onRestored?.()
         await refresh()
         await reload()
@@ -304,14 +464,14 @@ export function BackupPanel({ projects, pro, publicMode = false, run, refresh, o
           : '整库备份包含本机全部世界观及所有附件（含回收站）。恢复整库会整体替换当前全部世界与附件；单世界导入只新增独立副本。'}
       </p>
       <div className="wrap">
-        <button type="button" disabled={!backups?.available || importing || exporting} onClick={() => run(async () => {
+        <button type="button" disabled={!backups?.available || importBusy || exporting} onClick={() => run(async () => {
           setResult(undefined)
           setBackupError(undefined)
           setBackupNotice('')
           await backupRequest<BackupRecord>('', {}, 180_000)
           await reload()
         }, '整库备份已创建')}>创建整库备份</button>
-        <button type="button" disabled={importing || exporting} onClick={() => run(reload)}>刷新备份列表</button>
+        <button type="button" disabled={importBusy || exporting} onClick={() => run(reload)}>刷新备份列表</button>
       </div>
       {backupNotice && <p role="status" className="transfer-status">{backupNotice}</p>}
       {backupError && <div role="alert" className="warning transfer-alert">
@@ -328,7 +488,7 @@ export function BackupPanel({ projects, pro, publicMode = false, run, refresh, o
           <div>{new Date(entry.createdAt).toLocaleString('zh-CN')} · {entry.kind === 'manual' ? '手动备份' : '恢复前副本'}
             <small>{entry.projectCount} 个世界观 · {formatBytes(entry.bytes)}{pro ? ' · ' + entry.id.slice(0, 8) : ''}</small>
           </div>
-          <button type="button" disabled={importing || exporting} onClick={() => run(async () => {
+          <button type="button" disabled={importBusy || exporting} onClick={() => run(async () => {
             reset()
             setResult(undefined)
             setBackupError(undefined)
@@ -337,7 +497,7 @@ export function BackupPanel({ projects, pro, publicMode = false, run, refresh, o
               setPreview(await backupRequest<RestorePreview>('/' + entry.id + '/preview', undefined, 60_000))
             } catch (err) {
               if (err instanceof RequestError) {
-                setBackupError({ code: err.code, ...friendlyTransferError(err.code, err.message, pro) })
+                setBackupError({ code: err.code, ...friendlyTransferError(err.code, err.message, pro, 'backup') })
                 return
               }
               throw err
@@ -352,7 +512,7 @@ export function BackupPanel({ projects, pro, publicMode = false, run, refresh, o
           </div>
           <label>输入“恢复整库”确认覆盖<input autoComplete="off" value={confirmation} onChange={event => setConfirmation(event.target.value)} /></label>
           <div className="wrap">
-            <button type="button" className="primary" disabled={confirmation !== '恢复整库' || importing || exporting} onClick={restore}>确认恢复整库</button>
+            <button type="button" className="primary" disabled={confirmation !== '恢复整库' || importBusy || exporting} onClick={restore}>确认恢复整库</button>
             <button type="button" onClick={reset}>取消</button>
           </div>
         </div>}
@@ -418,7 +578,7 @@ export function BackupPanel({ projects, pro, publicMode = false, run, refresh, o
           <button
             type="button"
             className="primary"
-            disabled={exporting || importing || (!!exportPreview && !exportPreview.canReimport)}
+            disabled={exporting || importBusy || (!!exportPreview && !exportPreview.canReimport)}
             onClick={handleExportDownload}
           >
             {exporting ? '正在生成并下载…' : '下载世界观 JSON'}
@@ -446,39 +606,120 @@ export function BackupPanel({ projects, pro, publicMode = false, run, refresh, o
 
     <div className="import-box transfer-section">
       <h3>导入单个世界观</h3>
-      <p className="transfer-note">支持导入织界导出的单世界 JSON 文件（v1–v7，最大 128 MiB）。导入会作为独立新世界保存，不会覆盖你已有的任何世界观。</p>
+      <p className="transfer-note">支持织界导出的单世界 JSON 文件（v1–v7，最大 128 MiB）。选定文件后可先「只检查文件」确认可读性，也可直接作为独立新世界导入，不会覆盖已有世界观。</p>
       <div className="wrap">
         <label className="transfer-file-label">选择世界观 JSON 文件
           <input
             ref={importInput}
             type="file"
             accept=".json,application/json"
-            disabled={importing || exporting}
-            onChange={e => void handleImportFile(e.target.files?.[0])}
+            disabled={importBusy || exporting}
+            onChange={e => {
+              const picked = e.target.files?.[0]
+              e.target.value = ''
+              handleSelectImportFile(picked)
+            }}
           />
         </label>
-        {importing && <button type="button" onClick={cancelImport}>停止等待</button>}
+        {importMode === 'checking' && <button type="button" onClick={cancelImportOp}>取消检查</button>}
+        {importMode === 'importing' && <button type="button" onClick={cancelImportOp}>停止等待</button>}
       </div>
 
-      {importing && importProgress && <div className="transfer-progress" role="status" aria-live="polite">
+      {selectedFile && !importBusy && <div className="transfer-staged" role="region" aria-label="已选导入文件">
         <div className="wrap between">
-          <span>
-            {importProgress.phase === 'uploading'
-              ? `正在上传原始文件：${formatBytes(importProgress.loaded)} / ${formatBytes(importProgress.total)}`
-              : `文件已上传（${formatBytes(importProgress.total)}），服务正在校验并写入本地数据库…`}
-          </span>
-          <strong>{importProgress.phase === 'uploading' ? `${importPct}%` : '校验中'}</strong>
+          <div className="transfer-staged-meta">
+            <strong>{selectedFile.name}</strong>
+            <small>
+              {formatBytes(selectedFile.size)}
+              {importPreview && importPreview.file === selectedFile ? ' · 已通过文件检查，尚未导入' : ' · 尚未执行检查或导入'}
+            </small>
+          </div>
+          <button type="button" className="quiet" onClick={clearSelectedImportFile}>移除文件</button>
         </div>
-        <progress value={importProgress.phase === 'uploading' ? importPct : undefined} max={100} />
-        <small>大型世界观校验可能需要数十秒，请耐心等待。如停止等待，请先刷新世界列表核对结果。</small>
+        {!(importPreview && importPreview.file === selectedFile) && <div className="wrap transfer-actions">
+          <button type="button" disabled={exporting} onClick={() => void runImportCheck()}>只检查文件</button>
+          <button type="button" className="primary" disabled={exporting} onClick={() => void runFormalImport()}>直接导入为新世界</button>
+        </div>}
       </div>}
 
+      {importBusy && importProgress && <div className="transfer-progress" role="status" aria-live="polite">
+        <div className="wrap between">
+          <span>
+            {importMode === 'checking'
+              ? (importProgress.phase === 'uploading'
+                ? `正在上传以检查文件：${formatBytes(importProgress.loaded)} / ${formatBytes(importProgress.total)}`
+                : `文件已上传（${formatBytes(importProgress.total)}），服务正在临时环境演练校验（不写入数据库）…`)
+              : (importProgress.phase === 'uploading'
+                ? `正在上传原始文件：${formatBytes(importProgress.loaded)} / ${formatBytes(importProgress.total)}`
+                : `文件已上传（${formatBytes(importProgress.total)}），服务正在校验并写入本地数据库…`)}
+          </span>
+          <strong>{importProgress.phase === 'uploading' ? `${importPct}%` : (importMode === 'checking' ? '演练中' : '校验中')}</strong>
+        </div>
+        <progress value={importProgress.phase === 'uploading' ? importPct : undefined} max={100} />
+        <small>
+          {importMode === 'checking'
+            ? '只检查文件不会新增或修改任何世界观，随时可以取消。'
+            : '大型世界观校验可能需要数十秒，请耐心等待。如停止等待，请先刷新世界列表核对结果。'}
+        </small>
+      </div>}
+
+      {importPreview && selectedFile && importPreview.file === selectedFile && !importBusy && (
+        <div className="transfer-preview-card transfer-import-preview" role="status">
+          <div className="wrap between">
+            <strong>{importPreview.summary.name}</strong>
+            <span className="transfer-badge is-preview">检查通过，尚未导入</span>
+          </div>
+          <dl className="transfer-metrics">
+            <div>
+              <dt>资料</dt>
+              <dd>{formatCount(importPreview.summary.counts.entities ?? 0)} 份</dd>
+            </div>
+            <div>
+              <dt>文档</dt>
+              <dd>{formatCount(importPreview.summary.counts.documents ?? 0)} 篇</dd>
+            </div>
+            <div>
+              <dt>事件</dt>
+              <dd>{formatCount(importPreview.summary.counts.events ?? 0)} 个</dd>
+            </div>
+            <div>
+              <dt>附件</dt>
+              <dd>{formatCount(importPreview.summary.counts.attachments ?? 0)} 个</dd>
+            </div>
+            {pro && <>
+              <div>
+                <dt>文件版本与迁移</dt>
+                <dd>JSON v{importPreview.summary.version}（架构 v{importPreview.summary.sourceSchemaVersion} → v{importPreview.summary.schemaVersion}）</dd>
+              </div>
+              <div>
+                <dt>迁移后业务记录</dt>
+                <dd>{formatCount(sumCounts(importPreview.summary.counts))} 行</dd>
+              </div>
+            </>}
+          </dl>
+          <small>
+            {importPreview.summary.sourceSchemaVersion < importPreview.summary.schemaVersion
+              ? '此文件来自旧版本格式，检查确认可无损迁移至当前架构。'
+              : '此文件符合当前版本结构。'}
+            本次仅演练校验，尚未写入任何世界观。
+          </small>
+          <div className="wrap transfer-actions">
+            <button type="button" className="primary" disabled={exporting} onClick={() => void runFormalImport()}>确认导入为新世界</button>
+            <button type="button" className="quiet" onClick={clearSelectedImportFile}>取消</button>
+          </div>
+        </div>
+      )}
+
       {importError && <div role="alert" className="warning transfer-alert">
-        <strong>导入未完成</strong>
+        <strong>{importError.mode === 'preview' ? '文件检查未通过' : '导入未完成'}</strong>
         <p>{importError.summary}</p>
         {importError.hint && <p>{importError.hint}</p>}
         <div className="wrap">
-          {(importError.code === 'ABORTED' || importError.code === 'TRANSFER_UNCERTAIN') && (
+          {importError.mode === 'import' && (
+            importError.code === 'ABORTED' ||
+            importError.code === 'TRANSFER_UNCERTAIN' ||
+            importError.code === 'INVALID_RESPONSE'
+          ) && (
             <button type="button" onClick={() => run(refresh, '已刷新世界列表，请核对导入结果')}>刷新世界列表核对</button>
           )}
           {importError.suggestBackup && <button type="button" onClick={jumpToWholeBackup}>查看整库备份</button>}
@@ -490,10 +731,20 @@ export function BackupPanel({ projects, pro, publicMode = false, run, refresh, o
           <strong>已导入「{imported.name}」为独立新世界</strong>
           <small>
             {formatCount(imported.counts.entities ?? 0)} 份资料 · {formatCount(imported.counts.documents ?? 0)} 篇文档 · {formatCount(imported.counts.events ?? 0)} 个事件 · {formatCount(imported.counts.attachments ?? 0)} 个附件
-            {pro ? ` · 架构 v${imported.schemaVersion}` : ''}
+            {pro ? ` · 架构 v${imported.schemaVersion} · 编号 ${imported.projectId.slice(0, 8)}` : ''}
           </small>
         </div>
         {onOpenProject && <button type="button" className="primary" onClick={() => onOpenProject(imported.projectId)}>立即打开新世界</button>}
+      </div>}
+
+      {imported && importRefreshError && <div role="alert" className="warning transfer-alert">
+        <strong>世界观已导入，但列表刷新失败</strong>
+        <p>{importRefreshError}</p>
+        <div className="wrap">
+          <button type="button" disabled={refreshingList} onClick={() => void retryRefreshWorldList()}>
+            {refreshingList ? '正在刷新列表…' : '仅刷新世界列表'}
+          </button>
+        </div>
       </div>}
     </div>
   </details>

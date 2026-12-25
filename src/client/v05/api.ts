@@ -10,13 +10,18 @@ import {
   studioRawFetch,
 } from '../api'
 import type { ProjectImportResult } from '../v03/types'
-import { stripDataUrlPrefix } from './types'
+import {
+  parseImportPreviewPayload,
+  parseImportResultPayload,
+  stripDataUrlPrefix,
+} from './types'
 import type {
   AttachmentListResponse,
   AttachmentOwnerType,
   AttachmentRecord,
   AttachmentRole,
   ExportPreview,
+  ProjectImportPreview,
   V05Capabilities,
 } from './types'
 
@@ -124,14 +129,37 @@ export async function downloadProjectExport(
   return { filename, bytes: loaded }
 }
 
-export async function importProjectBinary(
+export interface BinaryUploadOptions {
+  signal?: AbortSignal
+  timeoutMs?: number
+  onProgress?: (progress: { phase: 'uploading' | 'processing'; loaded: number; total: number }) => void
+}
+
+function isExactSameOriginPath(responseUrl: string, expectedPath: string): boolean {
+  if (!responseUrl || typeof window === 'undefined') return true
+  try {
+    const parsed = new URL(responseUrl)
+    return parsed.origin === window.location.origin && parsed.pathname === expectedPath
+  } catch {
+    return false
+  }
+}
+
+async function postProjectBinary<T>(
   file: File | Blob,
-  options: {
-    signal?: AbortSignal
-    timeoutMs?: number
-    onProgress?: (progress: { phase: 'uploading' | 'processing'; loaded: number; total: number }) => void
-  } = {},
-): Promise<ProjectImportResult> {
+  options: BinaryUploadOptions,
+  config: {
+    path: '/api/projects/import/preview' | '/api/projects/import'
+    expectedStatus: 200 | 201
+    isPreview: boolean
+    validate: (raw: unknown) => T | null
+    abortedMessage: string
+    timeoutMessage: string
+    networkErrorMessage: string
+    fallbackErrorMessage: string
+    invalidResponseMessage: string
+  },
+): Promise<T> {
   const generation = getPageGeneration()
   if (!generation) {
     throw new RequestError('GENERATION_MISSING', '请刷新页面以连接当前数据库。')
@@ -140,7 +168,7 @@ export async function importProjectBinary(
   const timeoutMs = options.timeoutMs ?? 300_000
 
   if (typeof XMLHttpRequest !== 'undefined') {
-    return new Promise<ProjectImportResult>((resolve, reject) => {
+    return new Promise<T>((resolve, reject) => {
       const xhr = new XMLHttpRequest()
       let settled = false
       const finish = (fn: () => void) => {
@@ -151,10 +179,7 @@ export async function importProjectBinary(
       }
       const onAbort = () => {
         xhr.abort()
-        finish(() => reject(new RequestError(
-          'ABORTED',
-          '已停止等待导入响应。服务端可能仍在完成处理，请先刷新世界列表核对结果，切勿直接重复导入以免生成重复副本。',
-        )))
+        finish(() => reject(new RequestError('ABORTED', config.abortedMessage)))
       }
 
       if (options.signal?.aborted) {
@@ -163,7 +188,7 @@ export async function importProjectBinary(
       }
       options.signal?.addEventListener('abort', onAbort, { once: true })
 
-      xhr.open('POST', '/api/projects/import', true)
+      xhr.open('POST', config.path, true)
       xhr.timeout = timeoutMs
       xhr.setRequestHeader('Content-Type', 'application/octet-stream')
       xhr.setRequestHeader(projectWriteHeader, '1')
@@ -180,9 +205,8 @@ export async function importProjectBinary(
 
       xhr.onload = () => {
         finish(() => {
-          const responseUrl = xhr.responseURL
-          if (responseUrl && typeof window !== 'undefined' && !responseUrl.startsWith(window.location.origin + '/api/projects/import')) {
-            reject(new RequestError('REDIRECT_BLOCKED', '导入请求发生异常跳转，已中止读取。请核对服务状态。'))
+          if (!isExactSameOriginPath(xhr.responseURL, config.path)) {
+            reject(new RequestError('REDIRECT_BLOCKED', '请求发生异常跳转，已中止读取。请核对服务状态。'))
             return
           }
           const ok = xhr.status >= 200 && xhr.status < 300
@@ -198,37 +222,42 @@ export async function importProjectBinary(
           } catch {
             parsed = null
           }
+          if (config.isPreview && (xhr.status === 404 || xhr.status === 405)) {
+            reject(new RequestError(
+              'PREVIEW_UNSUPPORTED',
+              '当前服务版本不支持导入前文件检查，尚未执行导入。',
+              parsed,
+              xhr.status,
+            ))
+            return
+          }
           if (!ok) {
-            reject(buildRequestError(xhr.status, parsed, '导入失败，请核对世界观文件是否完整。', true))
+            reject(buildRequestError(xhr.status, parsed, config.fallbackErrorMessage, true))
             return
           }
-          if (!parsed || typeof parsed !== 'object') {
-            reject(new RequestError('INVALID_RESPONSE', '导入已响应但返回内容无效，请先刷新列表核对结果。'))
+          if (xhr.status !== config.expectedStatus) {
+            reject(new RequestError('INVALID_RESPONSE', config.invalidResponseMessage, parsed, xhr.status))
             return
           }
-          resolve(parsed as ProjectImportResult)
+          const validated = config.validate(parsed)
+          if (!validated) {
+            reject(new RequestError('INVALID_RESPONSE', config.invalidResponseMessage, parsed, xhr.status))
+            return
+          }
+          resolve(validated)
         })
       }
 
       xhr.ontimeout = () => {
-        finish(() => reject(new RequestError(
-          'TRANSFER_UNCERTAIN',
-          '导入等待已超时，无法确认服务端是否已完成写入。请先刷新世界列表核对，切勿直接重复上传。',
-        )))
+        finish(() => reject(new RequestError('TRANSFER_UNCERTAIN', config.timeoutMessage)))
       }
 
       xhr.onerror = () => {
-        finish(() => reject(new RequestError(
-          'TRANSFER_UNCERTAIN',
-          '上传连接已中断，无法确认服务端是否已收到并完成导入。请先刷新世界列表核对结果。',
-        )))
+        finish(() => reject(new RequestError('TRANSFER_UNCERTAIN', config.networkErrorMessage)))
       }
 
       xhr.onabort = () => {
-        finish(() => reject(new RequestError(
-          'ABORTED',
-          '已停止等待导入响应。服务端可能仍在完成处理，请先刷新世界列表核对结果，切勿直接重复导入以免生成重复副本。',
-        )))
+        finish(() => reject(new RequestError('ABORTED', config.abortedMessage)))
       }
 
       xhr.send(file)
@@ -244,7 +273,7 @@ export async function importProjectBinary(
     const onExternalAbort = () => controller.abort()
     options.signal?.addEventListener('abort', onExternalAbort, { once: true })
     try {
-      res = await studioRawFetch('/api/projects/import', {
+      res = await studioRawFetch(config.path, {
         method: 'POST',
         body: file,
         contentType: 'application/octet-stream',
@@ -257,26 +286,68 @@ export async function importProjectBinary(
   } catch (err) {
     if (err instanceof RequestError) throw err
     if (options.signal?.aborted) {
-      throw new RequestError(
-        'ABORTED',
-        '已停止等待导入响应。服务端可能仍在完成处理，请先刷新世界列表核对结果，切勿直接重复导入以免生成重复副本。',
-      )
+      throw new RequestError('ABORTED', config.abortedMessage)
     }
-    throw new RequestError(
-      'TRANSFER_UNCERTAIN',
-      '导入等待超时或连接中断，请先刷新世界列表核对结果，切勿直接重复上传。',
-    )
+    const isTimeout = err instanceof DOMException && err.name === 'AbortError'
+    throw new RequestError('TRANSFER_UNCERTAIN', isTimeout ? config.timeoutMessage : config.networkErrorMessage)
   }
 
   options.onProgress?.({ phase: 'processing', loaded: total, total })
+  if (config.isPreview && (res.status === 404 || res.status === 405)) {
+    const body = await res.json().catch(() => null)
+    throw new RequestError(
+      'PREVIEW_UNSUPPORTED',
+      '当前服务版本不支持导入前文件检查，尚未执行导入。',
+      body,
+      res.status,
+    )
+  }
   if (!res.ok) {
-    throw await parseErrorResponse(res, '导入失败，请核对世界观文件是否完整。', true)
+    throw await parseErrorResponse(res, config.fallbackErrorMessage, true)
+  }
+  if (res.status !== config.expectedStatus) {
+    throw new RequestError('INVALID_RESPONSE', config.invalidResponseMessage, null, res.status)
   }
   const data = await res.json().catch(() => null)
-  if (!data || typeof data !== 'object') {
-    throw new RequestError('INVALID_RESPONSE', '导入已响应但返回内容无效，请先刷新列表核对结果。')
+  const validated = config.validate(data)
+  if (!validated) {
+    throw new RequestError('INVALID_RESPONSE', config.invalidResponseMessage, data, res.status)
   }
-  return data as ProjectImportResult
+  return validated
+}
+
+export async function previewProjectImportBinary(
+  file: File | Blob,
+  options: BinaryUploadOptions = {},
+): Promise<ProjectImportPreview> {
+  return postProjectBinary(file, options, {
+    path: '/api/projects/import/preview',
+    expectedStatus: 200,
+    isPreview: true,
+    validate: parseImportPreviewPayload,
+    abortedMessage: '已取消文件检查，未修改任何世界观。',
+    timeoutMessage: '文件检查超时，未修改任何世界观，你可以重新检查。',
+    networkErrorMessage: '检查连接已中断，未修改任何世界观，你可以重新检查。',
+    fallbackErrorMessage: '未能完成文件检查，请核对世界观文件是否完整。',
+    invalidResponseMessage: '无法确认检查结果，返回内容不完整。',
+  })
+}
+
+export async function importProjectBinary(
+  file: File | Blob,
+  options: BinaryUploadOptions = {},
+): Promise<ProjectImportResult> {
+  return postProjectBinary(file, options, {
+    path: '/api/projects/import',
+    expectedStatus: 201,
+    isPreview: false,
+    validate: parseImportResultPayload,
+    abortedMessage: '已停止等待导入响应。服务端可能仍在完成处理，请先刷新世界列表核对结果，切勿直接重复导入以免生成重复副本。',
+    timeoutMessage: '导入等待已超时，无法确认服务端是否已完成写入。请先刷新世界列表核对，切勿直接重复上传。',
+    networkErrorMessage: '上传连接已中断，无法确认服务端是否已收到并完成导入。请先刷新世界列表核对结果。',
+    fallbackErrorMessage: '导入失败，请核对世界观文件是否完整。',
+    invalidResponseMessage: '导入已响应但返回内容无效，请先刷新列表核对结果。',
+  })
 }
 
 export function attachmentContentUrl(projectId: string, attachmentId: string, inline = false): string {

@@ -1,6 +1,6 @@
 # 织界（Omniloom）开发工作计划
 
-状态：V0.1–V0.4 已完成验收；**V0.5（F21 大型世界观导入导出、本地图片/头像/封面/附件与回收站、推演分页补齐）前后端已合并至 `main` 并完成联合验收**。详见 [V0.5 后端交付](docs/releases/v0.5-backend.md) 与 [V0.5 前端交付](docs/releases/v0.5-frontend.md)。历史里程碑与已归档阶段记录保留于标签 `v0.4.0-baseline`。
+状态：V0.1–V0.5 已完成验收；**V1.0 本地 Web 稳定版（无副作用导入检查、七代格式兼容回归、空间代次与跨页恢复隔离）前后端已合并至 `main` 并完成联合验收**。详见 [V1.0 后端交付](docs/releases/v1.0-backend.md) 与 [V1.0 前端交付](docs/releases/v1.0-frontend.md)。历史里程碑与已归档阶段记录保留于标签 `v0.4.0-baseline` 与 `v0.5.0`。
 
 | 任务 | 依赖 | 交付与验收 |
 |---|---|---|
@@ -208,3 +208,8 @@
 - **后端（`codex/backend-v0.5`）**：增量迁移 `009_attachments.sql`（schema v9），单世界 JSON v7 原始二进制流式导入导出（上限 128 MiB / 20 万业务行，兼容 v1–v7），本地附件与回收站（PNG/JPEG/WebP/PDF/UTF-8 TXT，1 B–10 MiB，仅本机可用），133 项测试及 V0.3/V0.4/V0.5 隔离 HTTP 验收通过。详见 [V0.5 后端 API](docs/v0.5-backend-api.md) 与 [V0.5 后端交付](docs/releases/v0.5-backend.md)。
 - **前端（`codex/frontend-v0.5`）**：接入导出预检、流式下载与原始二进制上传进度/取消，接入世界观封面、资料头像、小说封面、全归属附件与全库「附件与媒体」视图（两步安全换图与失败一键恢复、并发冲突保草稿），补齐推演沙盒规则集/运行/版本翻页；经独立只读审查定向修复并通过全量联调验收。详见 [V0.5 前端交付](docs/releases/v0.5-frontend.md)。
 - **主线统一与清理**：完整备份 V0.4 源码（标签 `v0.4.0-baseline`）及数据库后，合并 V0.5 前后端至 `main`，清理历史过时阶段文档、未引用静态资源与旧截图目录，版本号升级至 `0.5.0` 并通过 142 项单测、生产构建及全套隔离验收。
+
+### 2026-12-25 · V1.0 本地 Web 稳定版发布
+
+- **后端（`codex/backend-v1.0` @ `b36b8c8`）**：新增 `POST /api/projects/import/preview` 无副作用演练与 `scripts/import-project.mjs --check`，修复独立空间会话刷新与在途写请求代次绑定，补齐 schema v3–v9 / JSON v1–v7 七代兼容回归与 `scripts/verify-v1-backend.mjs`；沿用 schema v9，零新增迁移。详见 [V1.0 后端 API](docs/v1.0-backend-api.md) 与 [V1.0 后端交付](docs/releases/v1.0-backend.md)。
+- **前端与联合验收**：接入严格路径/状态校验的演练二进制通道、恢复面板「只检查文件 / 直接导入为新世界」分流、`201` 回执与列表刷新失败解耦，以及多空间缓存清理与跨标签页按空间隔离恢复通知；经独立只读审查修复 3 项阻断与 5 项建议并复核放行；版本升至 `1.0.0`，通过 20 文件 158 项单测、生产构建与 V0.2–V1.0 全套隔离 HTTP/Chrome 端到端验收。详见 [V1.0 前端交付](docs/releases/v1.0-frontend.md)。

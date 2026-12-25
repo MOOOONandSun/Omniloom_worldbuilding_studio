@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { CalendarPreset, Project, ProjectOverview, TemplatePreview, CreateProject } from '../shared/projects'
 import {
-  fetchSession, formatErrorMessage, loginSession, logoutSession, remember, request, RequestError, setAuthExpiredHandler, setRestoredHandler,
+  fetchSession, formatErrorMessage, loginSession, logoutSession, remember, request, RequestError, setAuthExpiredHandler, setPageGeneration, setRestoredHandler,
 } from './api'
 import type { SessionState } from './api'
 import { ConfirmDialog, distinguish } from './guide'
@@ -122,6 +122,7 @@ function Studio() {
   const [restoredElsewhere, setRestoredElsewhere] = useState(false)
   const [restoredMessage, setRestoredMessage] = useState('')
   const [restoreVersion, setRestoreVersion] = useState(0)
+  const [spaceVersion, setSpaceVersion] = useState(0)
   const [confirmReq, setConfirmReq] = useState<ConfirmRequest>()
   const working = useRef(false)
   const workspaceNav = useRef<WorkspaceNavigation>(null)
@@ -138,6 +139,9 @@ function Studio() {
   const deletedProjects = useMemo(() => (projects ?? []).filter(x => !!x.archivedAt), [projects])
   const publicMode = !!session?.publicMode
   const needsLogin = !!session?.publicMode && !session.authenticated
+  const spaceScope = publicMode
+    ? (session?.authenticated ? 'public:' + (session.spaceLabel ?? '') : 'public:unauth')
+    : 'local'
 
   function syncHash(route: AppRoute, replace = false) {
     const target = buildHash(route)
@@ -260,10 +264,14 @@ function Studio() {
 
   useEffect(() => {
     setAuthExpiredHandler(msg => {
+      setPageGeneration(undefined)
       setSession({ publicMode: true, authenticated: false })
       setProject(undefined)
       setInitialInner(undefined)
       list(undefined)
+      setRestoredElsewhere(false)
+      setRestoredMessage('')
+      setSpaceVersion(v => v + 1)
       fail('')
       setAuthError(msg || '会话已失效，请重新输入测试邀请码。')
     })
@@ -293,10 +301,20 @@ function Studio() {
     }
 
     function restored(event: StorageEvent) {
-      if (event.key === 'omniloom.restored') {
-        setRestoredElsewhere(true)
-        setRestoredMessage('其他标签页已恢复整库。下方未保存的内容仍保留，请先复制后再重新载入工作台。')
-      }
+      if (event.key !== 'omniloom.restored' || !event.newValue) return
+      let targetScope: string | undefined
+      try {
+        const parsed = JSON.parse(event.newValue) as { scope?: unknown }
+        if (typeof parsed?.scope === 'string') targetScope = parsed.scope
+      } catch { /* legacy plain backup id */ }
+      const currentSession = sessionRef.current
+      if (!currentSession) return
+      const currentScope = currentSession.publicMode
+        ? (currentSession.authenticated ? 'public:' + (currentSession.spaceLabel ?? '') : 'public:unauth')
+        : 'local'
+      if (targetScope && targetScope !== currentScope) return
+      setRestoredElsewhere(true)
+      setRestoredMessage('其他标签页已恢复整库。下方未保存的内容仍保留，请先复制后再重新载入工作台。')
     }
     function warn(e: BeforeUnloadEvent) {
       if (working.current || document.querySelector('[data-dirty=true]')) {
@@ -328,6 +346,10 @@ function Studio() {
         setSession(nextSession)
         setInviteCode('')
         setAuthError('')
+        setRestoredElsewhere(false)
+        setRestoredMessage('')
+        setSpaceVersion(v => v + 1)
+        remember('recent', '')
         await initWorkspaceFromHash()
       } catch (err) {
         setAuthError(err instanceof Error ? err.message : '邀请码验证失败，请重试。')
@@ -339,12 +361,17 @@ function Studio() {
   function doLogout() {
     run(async () => {
       const nextSession = await logoutSession()
+      setPageGeneration(undefined)
       setSession(nextSession)
       setProject(undefined)
       setInitialInner(undefined)
       list(undefined)
       set(blank)
       setAuthError('')
+      setRestoredElsewhere(false)
+      setRestoredMessage('')
+      setSpaceVersion(v => v + 1)
+      remember('recent', '')
       syncHash({ kind: 'home' }, true)
       focus()
     }, '已退出测试空间')
@@ -539,9 +566,12 @@ function Studio() {
               </div>)}
             </details>}
             <BackupPanel
+              key={spaceScope + ':' + spaceVersion}
               projects={projects}
               pro={pro}
               publicMode={publicMode}
+              spaceScope={spaceScope}
+              restoredElsewhere={restoredElsewhere}
               run={run}
               refresh={() => refreshHome(true)}
               onRestored={() => setRestoreVersion(v => v + 1)}

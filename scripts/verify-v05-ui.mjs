@@ -546,6 +546,7 @@ async function runLocalSuite() {
     // Import truncated JSON -> must fail cleanly without adding a project
     const beforeCount = (await api('/projects')).length
     await tab.setFileInput('.import-box input[type="file"]', [truncatedJsonPath])
+    await tab.click('直接导入为新世界', '.import-box')
     await tab.shows('导入未完成', '.import-box')
     assert.equal((await api('/projects')).length, beforeCount, 'Truncated import must not leave partial project')
 
@@ -566,11 +567,13 @@ async function runLocalSuite() {
 
     // Import >32 MiB v6 via browser file input
     await tab.setFileInput('.import-box input[type="file"]', [bigV6Path])
+    await tab.click('直接导入为新世界', '.import-box')
     await tab.shows('已导入「大于32M旧版世界」为独立新世界', '.import-box', 60_000)
     await until(() => tab.eval(() => !document.querySelector('.import-box input[type="file"]')?.disabled), 'import input ready for v7')
 
     // Import v7 (with attachments) via browser file input & open imported copy
     await tab.setFileInput('.import-box input[type="file"]', [v7Path])
+    await tab.click('直接导入为新世界', '.import-box')
     await tab.shows('已导入「星港测试界」为独立新世界', '.import-box', 60_000)
     const receiptText = await tab.eval(() => document.querySelector('.transfer-receipt')?.innerText || '')
     assert.ok(/\d+ 个附件/.test(receiptText), 'Import receipt must show attachment count: ' + receiptText)
