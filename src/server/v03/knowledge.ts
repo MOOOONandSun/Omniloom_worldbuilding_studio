@@ -71,6 +71,7 @@ export function registerKnowledge(api:FastifyInstance) {
   api.post(root,async (request,reply)=>transaction(dbOf(request),()=>{
     const {projectId}=baseParams.parse(request.params), db=dbOf(request), project=scope(db,projectId,true)
     const input=create.parse(request.body), branch=branchOf(db,projectId,input.branchId??project.branchId)
+    scope(db,projectId,true,branch.id)
     requireEntity(db,projectId,input.holderId,true)
     if(input.receivedFromId) {
       const prior=rowById(db,'knowledge_records',projectId,input.receivedFromId)
@@ -81,6 +82,7 @@ export function registerKnowledge(api:FastifyInstance) {
   api.patch(root+'/:recordId',async request=>transaction(dbOf(request),()=>{
     const {projectId,recordId}=params.parse(request.params), db=dbOf(request); scope(db,projectId,true)
     const current=rowById(db,'knowledge_records',projectId,recordId), input=update.parse(request.body)
+    scope(db,projectId,true,String(current.branch_id))
     writeable(current,input.expectedVersion); valid(db,projectId,String(current.branch_id),input)
     return dto(patchRow(db,'knowledge_records',projectId,recordId,{
       subject_id:input.subjectId,source_event_id:input.sourceEventId,basis_fact_id:input.basisFactId,
@@ -91,6 +93,7 @@ export function registerKnowledge(api:FastifyInstance) {
   api.post(root+'/:recordId/transition',async (request,reply)=>transaction(dbOf(request),()=>{
     const {projectId,recordId}=params.parse(request.params), db=dbOf(request); scope(db,projectId,true)
     const row=rowById(db,'knowledge_records',projectId,recordId), input=transition.parse(request.body)
+    scope(db,projectId,true,String(row.branch_id))
     writeable(row,input.expectedVersion)
     if(typeof row.learned_tick!=='number'||input.at<=row.learned_tick|| (typeof row.ended_tick==='number' && input.at>=row.ended_tick)) {
       fail(422,'KNOWLEDGE_TRANSITION_OUTSIDE_INTERVAL','观点变化时间必须处于原记录确定区间内部')

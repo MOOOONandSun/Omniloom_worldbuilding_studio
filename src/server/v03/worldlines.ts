@@ -7,11 +7,17 @@ import type { SnapshotStatement } from '../../shared/history.js'
 import { canonStatusSchema, factWriteSchema, precisionSchema, relationPatchSchema, relationWriteSchema } from '../../shared/time.js'
 import { archiveEvent, listEvents, readEvent, saveEvent } from '../events/store.js'
 import { applyStatements, fail, lookupField, omitRecordId, requireEntity, scope, signature, snapshot } from '../history/statements.js'
+import { ProjectRequestError } from '../projects/store.js'
 import { transaction } from '../storage/migrations.js'
 import { queryEntityState, readTimeHistory } from '../time/index.js'
 import { patchRelation, writeFact, writeRelation } from '../time/routes.js'
-import { baseParams, branchOf, branchRevision, dbOf, id, name, patchRow, revision, revQuery, rowById, summary, tick, tickQuery, v03, version, writeable } from './core.js'
+import {
+  archiveBody, baseParams, branchOf, branchRevision, dbOf, id, name, patchRow, revision, revQuery, rowById,
+  setArchived, summary, tick, tickQuery, v03, version, writeable,
+} from './core.js'
 
+const universeParams = baseParams.extend({ universeId: id })
+const realmParams = baseParams.extend({ realmId: id })
 const branchParams = baseParams.extend({ branchId: id })
 const entityParams = branchParams.extend({ entityId: id })
 const relationParams = entityParams.extend({ relationId: id })
@@ -19,7 +25,15 @@ const eventParams = branchParams.extend({ eventId: id })
 const snapshotParams = baseParams.extend({ snapshotId: id })
 const nameAndSummary = z.strictObject({ name, summary: summary.default('') })
 const universeUpdate = nameAndSummary.extend({ expectedVersion: version })
+const metadataUpdate = z.strictObject({ name: name.optional(), summary: summary.optional(), expectedVersion: version })
+  .refine(input => input.name !== undefined || input.summary !== undefined, '请填写名称或简介')
+const deleteQuery = z.strictObject({ expectedVersion: z.string().regex(/^[1-9]\d*$/).transform(Number).pipe(version) })
 const realmInput = nameAndSummary.extend({ universeId: id })
+const branchQuery = z.strictObject({ includeDeleted: z.enum(['0','1']).optional() })
+const branchUpdate = z.strictObject({
+  name: name.optional(), universeId: id.nullable().optional(), realmId: id.nullable().optional(), expectedVersion: version,
+}).refine(input => input.name !== undefined || input.universeId !== undefined || input.realmId !== undefined,
+  '请填写名称或选择空间归属')
 const forkInput = z.strictObject({
   name, parentId: id, forkTick: tick, basisRevision: revision.optional(), universeId: id.optional(), realmId: id.optional(),
 })
@@ -37,20 +51,55 @@ function spaceDto(row: ReturnType<typeof rowById>) {
     ...(row.universe_id === undefined ? {} : { universeId: row.universe_id }) }
 }
 
+function deleteSpace(db: DatabaseSync, worldId: string, table: 'universes' | 'realms', spaceId: string, expected: number) {
+  return transaction(db, () => {
+    scope(db, worldId, true)
+    writeable(rowById(db, table, worldId, spaceId), expected)
+    // Deleted branches still own their spatial references and may be restored.
+    if (table === 'universes') {
+      const counts = db.prepare(`SELECT
+        (SELECT count(*) FROM realms WHERE world_id=? AND universe_id=?) AS realms,
+        (SELECT count(*) FROM worldline_forks WHERE world_id=? AND universe_id=?) AS branches`)
+        .get(worldId, spaceId, worldId, spaceId) as { realms: number; branches: number }
+      if (counts.realms || counts.branches) {
+        throw new ProjectRequestError(409, 'UNIVERSE_IN_USE', '宇宙仍有关联的内部世界或世界线，无法删除', { counts })
+      }
+    } else {
+      const counts = db.prepare('SELECT count(*) AS branches FROM worldline_forks WHERE world_id=? AND realm_id=?')
+        .get(worldId, spaceId) as { branches: number }
+      if (counts.branches) {
+        throw new ProjectRequestError(409, 'REALM_IN_USE', '内部世界仍有关联的世界线，无法删除', { counts })
+      }
+    }
+    db.prepare('DELETE FROM ' + table + ' WHERE world_id=? AND id=?').run(worldId, spaceId)
+    return { id: spaceId, deleted: true }
+  })
+}
+
+function branchSpace(db: DatabaseSync, worldId: string, previous: ReturnType<typeof branchOf>,
+  input: { universeId?: string | null; realmId?: string | null }) {
+  const universeId = input.universeId === undefined ? previous.universeId : input.universeId
+  const realmId = input.realmId !== undefined ? input.realmId : universeId === previous.universeId ? previous.realmId : null
+  if (universeId) rowById(db, 'universes', worldId, universeId)
+  if (realmId && (!universeId || rowById(db, 'realms', worldId, realmId).universe_id !== universeId)) {
+    fail(422, 'REALM_OUTSIDE_UNIVERSE', '内部世界不属于所选宇宙')
+  }
+  return { universeId, realmId }
+}
+
+function requireFreeBranchName(db: DatabaseSync, worldId: string, name: string, except: string | null = null) {
+  if (db.prepare('SELECT 1 FROM branches WHERE world_id=? AND name=? AND id IS NOT ?').get(worldId, name, except)) {
+    fail(409, 'BRANCH_NAME_TAKEN', '该世界观已有同名世界线，请同时检查回收站')
+  }
+}
+
 function createFork(db: DatabaseSync, worldId: string, input: z.infer<typeof forkInput>) {
   return transaction(db, () => {
-    const { latest } = scope(db, worldId, true)
+    const { latest } = scope(db, worldId, true, input.parentId)
     const basis = input.basisRevision ?? latest ?? 0
     const parent = branchRevision(db, worldId, input.parentId, basis)
-    const universeId = input.universeId ?? parent.universeId
-    const realmId = input.realmId ?? (universeId === parent.universeId ? parent.realmId : null)
-    if (universeId) rowById(db, 'universes', worldId, universeId)
-    if (realmId && (!universeId || rowById(db, 'realms', worldId, realmId).universe_id !== universeId)) {
-      fail(422, 'REALM_OUTSIDE_UNIVERSE', '内部世界不属于所选宇宙')
-    }
-    if (db.prepare('SELECT 1 FROM branches WHERE world_id=? AND name=?').get(worldId, input.name)) {
-      fail(409, 'BRANCH_NAME_TAKEN', '该世界观已有同名世界线')
-    }
+    const { universeId, realmId } = branchSpace(db, worldId, parent, input)
+    requireFreeBranchName(db, worldId, input.name)
     const inherited = snapshot(db, worldId, parent.id, basis)
       .filter(row => row.from.kind !== 'known' || row.from.tick <= input.forkTick)
     if (inherited.some(row => row.kind === 'fact' && !lookupField(db, worldId, row.entityId, row.fieldId))) {
@@ -64,6 +113,50 @@ function createFork(db: DatabaseSync, worldId: string, input: z.infer<typeof for
       VALUES (?,?,?,?,?,?,?,?)`).run(worldId, branchId, parent.id, basis || null, createdRevision, input.forkTick, universeId, realmId)
     return { ...branchOf(db, worldId, branchId), inherited: { facts: inherited.filter(r => r.kind === 'fact').length,
       relations: inherited.filter(r => r.kind === 'relation').length } }
+  })
+}
+
+function updateBranch(db: DatabaseSync, worldId: string, branchId: string, input: z.infer<typeof branchUpdate>) {
+  return transaction(db, () => {
+    scope(db, worldId, true, branchId)
+    const current = branchOf(db, worldId, branchId)
+    if (current.version !== input.expectedVersion) fail(409, 'V03_CHANGED', '世界线已被修改，请重新读取后再保存')
+    if (input.name !== undefined) requireFreeBranchName(db, worldId, input.name, branchId)
+    if (input.universeId !== undefined || input.realmId !== undefined) {
+      if (current.isMain) fail(409, 'BRANCH_MAIN_PROTECTED', '主分支只能修改名称')
+      if (!current.parentId) fail(409, 'BRANCH_FORK_MISSING', '世界线缺少分叉记录，无法修改空间归属')
+      const { universeId, realmId } = branchSpace(db, worldId, current, input)
+      db.prepare('UPDATE worldline_forks SET universe_id=?, realm_id=? WHERE world_id=? AND branch_id=?')
+        .run(universeId, realmId, worldId, branchId)
+    }
+    patchRow(db, 'branches', worldId, branchId, { name: input.name ?? current.name })
+    return branchOf(db, worldId, branchId)
+  })
+}
+
+function archiveBranch(db: DatabaseSync, worldId: string, branchId: string, input: z.infer<typeof archiveBody>) {
+  return transaction(db, () => {
+    scope(db, worldId, true)
+    const current = branchOf(db, worldId, branchId)
+    if (current.version !== input.expectedVersion) fail(409, 'V03_CHANGED', '世界线已被修改，请重新读取后再保存')
+    if (current.isMain) fail(409, 'BRANCH_MAIN_PROTECTED', '主分支不能移入回收站')
+    if (input.archived) {
+      const child = db.prepare(`SELECT 1 FROM worldline_forks f
+        JOIN branches b ON b.world_id=f.world_id AND b.id=f.branch_id
+        WHERE f.world_id=? AND f.parent_id=? AND b.archived_at IS NULL LIMIT 1`).get(worldId, branchId)
+      if (child) fail(409, 'BRANCH_HAS_CHILDREN', '请先删除这条世界线下仍在使用的子分支')
+    } else if (current.parentId && branchOf(db, worldId, current.parentId).archivedAt !== null) {
+      fail(409, 'BRANCH_PARENT_ARCHIVED', '请先恢复父分支')
+    }
+    setArchived(db, 'branches', worldId, branchId, input.archived, input.expectedVersion)
+    return branchOf(db, worldId, branchId)
+  })
+}
+
+function writeBranchEvent<T>(db: DatabaseSync, worldId: string, branchId: string, operation: () => T) {
+  return transaction(db, () => {
+    scope(db, worldId, true, branchId)
+    return operation()
   })
 }
 
@@ -88,7 +181,7 @@ function removeMatching(left: SnapshotStatement[], right: SnapshotStatement[]) {
 }
 function dtoSnapshot(row: Record<string, unknown>) {
   return { id: row.id, name: row.name, summary: row.summary, branchId: row.branch_id, tick: row.tick,
-    revision: row.revision ?? 0, capturedAt: row.captured_at }
+    revision: row.revision ?? 0, capturedAt: row.captured_at, version: row.version }
 }
 function snapshotMetadata(db: DatabaseSync, world: string, id: string) {
   const row = db.prepare('SELECT * FROM historical_snapshots WHERE world_id=? AND id=?').get(world, id)
@@ -109,7 +202,7 @@ export function registerWorldlines(api: FastifyInstance) {
     return reply.code(201).send(spaceDto(row))
   }))
   api.patch(v03 + '/universes/:universeId', async request => transaction(dbOf(request), () => {
-    const { projectId, universeId } = baseParams.extend({ universeId: id }).parse(request.params)
+    const { projectId, universeId } = universeParams.parse(request.params)
     const db = dbOf(request); scope(db, projectId, true)
     const input = universeUpdate.parse(request.body); writeable(rowById(db, 'universes', projectId, universeId), input.expectedVersion)
     if (db.prepare('SELECT 1 FROM universes WHERE world_id=? AND name=? AND id<>?').get(projectId,input.name,universeId)) {
@@ -117,6 +210,10 @@ export function registerWorldlines(api: FastifyInstance) {
     }
     return spaceDto(patchRow(db,'universes',projectId,universeId,{ name: input.name, summary: input.summary }))
   }))
+  api.delete(v03 + '/universes/:universeId', async request => {
+    const { projectId, universeId } = universeParams.parse(request.params)
+    return deleteSpace(dbOf(request), projectId, 'universes', universeId, deleteQuery.parse(request.query).expectedVersion)
+  })
   api.get(v03 + '/realms', async request => {
     const { projectId } = baseParams.parse(request.params); const db = dbOf(request); scope(db, projectId)
     const { universeId } = z.strictObject({ universeId: id.optional() }).parse(request.query)
@@ -132,13 +229,38 @@ export function registerWorldlines(api: FastifyInstance) {
     if (!row) fail(409, 'REALM_NAME_TAKEN', '该宇宙已有同名内部世界')
     return reply.code(201).send(spaceDto(row))
   }))
+  api.patch(v03 + '/realms/:realmId', async request => transaction(dbOf(request), () => {
+    const { projectId, realmId } = realmParams.parse(request.params)
+    const db = dbOf(request); scope(db, projectId, true)
+    const { expectedVersion, ...changes } = metadataUpdate.parse(request.body)
+    const current = rowById(db, 'realms', projectId, realmId)
+    writeable(current, expectedVersion)
+    if (changes.name !== undefined && db.prepare('SELECT 1 FROM realms WHERE world_id=? AND universe_id=? AND name=? AND id<>?')
+      .get(projectId, current.universe_id!, changes.name, realmId)) {
+      fail(409, 'REALM_NAME_TAKEN', '该宇宙已有同名内部世界')
+    }
+    return spaceDto(patchRow(db, 'realms', projectId, realmId, changes))
+  }))
+  api.delete(v03 + '/realms/:realmId', async request => {
+    const { projectId, realmId } = realmParams.parse(request.params)
+    return deleteSpace(dbOf(request), projectId, 'realms', realmId, deleteQuery.parse(request.query).expectedVersion)
+  })
   api.get(v03 + '/branches', async request => {
     const { projectId } = baseParams.parse(request.params); const db = dbOf(request); scope(db, projectId)
-    return db.prepare('SELECT id FROM branches WHERE world_id=? ORDER BY is_main DESC,name,id')
-      .all(projectId).map(row => branchOf(db,projectId,String(row.id)))
+    const { includeDeleted } = branchQuery.parse(request.query)
+    return db.prepare('SELECT id FROM branches WHERE world_id=? AND (?=1 OR archived_at IS NULL) ORDER BY is_main DESC,name,id')
+      .all(projectId, includeDeleted === '1' ? 1 : 0).map(row => branchOf(db,projectId,String(row.id)))
   })
   api.post(v03 + '/branches', async (request, reply) => reply.code(201).send(
     createFork(dbOf(request),baseParams.parse(request.params).projectId,forkInput.parse(request.body))))
+  api.patch(v03 + '/branches/:branchId', async request => {
+    const { projectId, branchId } = branchParams.parse(request.params)
+    return updateBranch(dbOf(request), projectId, branchId, branchUpdate.parse(request.body))
+  })
+  api.patch(v03 + '/branches/:branchId/archive', async request => {
+    const { projectId, branchId } = branchParams.parse(request.params)
+    return archiveBranch(dbOf(request), projectId, branchId, archiveBody.parse(request.body))
+  })
   api.get(v03 + '/branches/:branchId/entities/:entityId/state', async request => {
     const { projectId, branchId, entityId } = entityParams.parse(request.params); const db = dbOf(request)
     const args = query.parse(request.query)
@@ -179,7 +301,9 @@ export function registerWorldlines(api: FastifyInstance) {
   api.post(v03 + '/branches/:branchId/events', async (request,reply) => {
     const { projectId, branchId } = branchParams.parse(request.params)
     const { id, ...input }=eventCreateSchema.parse(request.body)
-    return reply.code(201).send(saveEvent(dbOf(request),projectId,input,id,undefined,branchId))
+    const db = dbOf(request)
+    return reply.code(201).send(writeBranchEvent(db, projectId, branchId,
+      () => saveEvent(db, projectId, input, id, undefined, branchId)))
   })
   api.get(v03 + '/branches/:branchId/events/:eventId', async request => {
     const { projectId, branchId, eventId } = eventParams.parse(request.params)
@@ -188,19 +312,23 @@ export function registerWorldlines(api: FastifyInstance) {
   api.patch(v03 + '/branches/:branchId/events/:eventId', async request => {
     const { projectId, branchId, eventId } = eventParams.parse(request.params)
     const { expectedVersion, ...input }=eventUpdateSchema.parse(request.body)
-    return saveEvent(dbOf(request),projectId,input,eventId,expectedVersion,branchId)
+    const db = dbOf(request)
+    return writeBranchEvent(db, projectId, branchId, () => saveEvent(db, projectId, input, eventId, expectedVersion, branchId))
   })
   api.patch(v03 + '/branches/:branchId/events/:eventId/archive', async request => {
     const { projectId, branchId, eventId } = eventParams.parse(request.params)
-    return archiveEvent(dbOf(request),projectId,eventId,archiveEventSchema.parse(request.body).archived,branchId)
+    const db = dbOf(request)
+    const { archived } = archiveEventSchema.parse(request.body)
+    return writeBranchEvent(db, projectId, branchId, () => archiveEvent(db, projectId, eventId, archived, branchId))
   })
   api.get(v03 + '/snapshots', async request => {
     const { projectId } = baseParams.parse(request.params); const db = dbOf(request); scope(db,projectId)
     return db.prepare('SELECT * FROM historical_snapshots WHERE world_id=? ORDER BY captured_at DESC,id').all(projectId).map(dtoSnapshot)
   })
   api.post(v03 + '/snapshots', async (request,reply) => transaction(dbOf(request), () => {
-    const { projectId } = baseParams.parse(request.params); const db = dbOf(request); scope(db,projectId,true)
+    const { projectId } = baseParams.parse(request.params); const db = dbOf(request)
     const input = snapshotInput.parse(request.body)
+    scope(db, projectId, true, input.branchId)
     const location = resolve(db,projectId,input)
     const row = db.prepare(`INSERT INTO historical_snapshots (id,world_id,branch_id,name,summary,tick,revision,captured_at)
       VALUES (?,?,?,?,?,?,?,?) RETURNING *`)
@@ -212,6 +340,21 @@ export function registerWorldlines(api: FastifyInstance) {
     const row=snapshotMetadata(db,projectId,snapshotId)
     return {...dtoSnapshot(row),statements:snapshot(db,projectId,String(row.branch_id),Number(row.revision??0),Number(row.tick))}
   })
+  api.patch(v03 + '/snapshots/:snapshotId', async request => transaction(dbOf(request), () => {
+    const { projectId, snapshotId } = snapshotParams.parse(request.params)
+    const db = dbOf(request); scope(db, projectId, true)
+    const { expectedVersion, ...changes } = metadataUpdate.parse(request.body)
+    writeable(snapshotMetadata(db, projectId, snapshotId), expectedVersion)
+    return dtoSnapshot(patchRow(db, 'historical_snapshots', projectId, snapshotId, changes))
+  }))
+  api.delete(v03 + '/snapshots/:snapshotId', async request => transaction(dbOf(request), () => {
+    const { projectId, snapshotId } = snapshotParams.parse(request.params)
+    const db = dbOf(request); scope(db, projectId, true)
+    const { expectedVersion } = deleteQuery.parse(request.query)
+    writeable(snapshotMetadata(db, projectId, snapshotId), expectedVersion)
+    db.prepare('DELETE FROM historical_snapshots WHERE world_id=? AND id=?').run(projectId, snapshotId)
+    return { id: snapshotId, deleted: true }
+  }))
   api.post(v03 + '/branches/compare', async request => {
     const { projectId }=baseParams.parse(request.params); const db=dbOf(request); scope(db,projectId)
     const input=compareInput.parse(request.body)

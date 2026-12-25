@@ -14,15 +14,20 @@ export function signature(data: unknown) {
   return createHash('sha256').update(JSON.stringify(data)).digest('hex')
 }
 
+export function requireBranch(db: DatabaseSync, worldId: string, branchId: string, write = false) {
+  // Older backup schemas lack archived_at. Their branches remain readable during verification.
+  const branch = db.prepare('SELECT * FROM branches WHERE world_id=? AND id=?').get(worldId, branchId)
+  if (!branch) fail(404, 'BRANCH_NOT_FOUND', '找不到这个世界观的世界线')
+  if (write && branch.archived_at != null) fail(409, 'BRANCH_ARCHIVED', '世界线已删除，请先恢复后再修改')
+}
+
 export function scope(db: DatabaseSync, worldId: string, write = false, branchId?: string) {
   const row = db.prepare(`SELECT main_branch_id AS branchId, archived_at AS archivedAt,
     (SELECT max(seq) FROM revisions WHERE world_id = worlds.id) AS latest
     FROM worlds WHERE id = ?`).get(worldId) as { branchId: string; archivedAt: string | null; latest: number | null } | undefined
   if (!row) fail(404, 'PROJECT_NOT_FOUND', '找不到该世界观')
   if (write && row.archivedAt) fail(409, 'PROJECT_ARCHIVED', '世界观已删除，请先恢复后再修改')
-  if (branchId && !db.prepare('SELECT 1 FROM branches WHERE world_id=? AND id=?').get(worldId,branchId)) {
-    fail(404, 'BRANCH_NOT_FOUND', '找不到这个世界观的世界线')
-  }
+  if (branchId) requireBranch(db, worldId, branchId, write)
   return branchId ? {...row,branchId} : row
 }
 
@@ -112,6 +117,7 @@ export function omitRecordId<T extends SnapshotStatement>(record: T): WithoutRec
 }
 export function applyStatements(db: DatabaseSync, worldId: string, branchId: string, reason: string,
   removed: SnapshotStatement[], added: readonly WithoutRecordId[]) {
+  requireBranch(db, worldId, branchId, true)
   return commitRevision(db, {
     worldId, reason,
     retireFactIds: removed.filter(row => row.kind === 'fact').map(row => row.id),

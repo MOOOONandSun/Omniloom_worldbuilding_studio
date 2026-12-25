@@ -9,7 +9,8 @@ import { commitRevision, createProject, setEntityArchived } from '../storage/ind
 import { transaction } from '../storage/migrations.js'
 
 export class ProjectRequestError extends Error {
-  constructor(readonly status: 404 | 409 | 422, readonly code: string, message: string) {
+  constructor(readonly status: 404 | 409 | 422, readonly code: string, message: string,
+    readonly details?: { counts: Record<string, number> }) {
     super(message)
   }
 }

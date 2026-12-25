@@ -20,7 +20,7 @@ export const revQuery = textInt.pipe(revision)
 export const archiveBody = z.strictObject({ expectedVersion: version, archived: z.boolean() })
 
 const writableTables = [
-  'universes', 'realms', 'world_maps', 'map_layers', 'map_markers', 'knowledge_records',
+  'universes', 'realms', 'branches', 'historical_snapshots', 'world_maps', 'map_layers', 'map_markers', 'knowledge_records',
   'novels', 'novel_volumes', 'novel_chapters', 'novel_scenes', 'story_threads', 'story_thread_nodes',
 ] as const
 export type Table = typeof writableTables[number]
@@ -52,21 +52,22 @@ export function patchRow(db: DatabaseSync, table: Table, worldId: string, id: st
 }
 
 export function setArchived(db: DatabaseSync, table: Table, worldId: string, id: string, archived: boolean, expected: number) {
-  scope(db, worldId, true)
   const row = rowById(db, table, worldId, id)
+  scope(db, worldId, true, row.branch_id == null ? undefined : String(row.branch_id))
   if (row.version !== expected) fail(409, 'V03_CHANGED', '记录已被修改，请重新读取')
-  if (Boolean(row.archived_at) === archived) return row
+  if ((row.archived_at != null) === archived) return row
   return patchRow(db, table, worldId, id, { archived_at: archived ? new Date().toISOString() : null })
 }
 
 export function branchOf(db: DatabaseSync, worldId: string, branchId: string) {
-  const row = db.prepare(`SELECT b.id,b.name,b.is_main AS isMain, w.parent_id AS parentId,
+  const row = db.prepare(`SELECT b.*, w.parent_id AS parentId,
     coalesce(w.basis_revision,0) AS basisRevision, coalesce(w.created_revision,0) AS createdRevision,
     w.fork_tick AS forkTick,w.universe_id AS universeId,w.realm_id AS realmId
     FROM branches b LEFT JOIN worldline_forks w ON w.world_id=b.world_id AND w.branch_id=b.id
     WHERE b.world_id=? AND b.id=?`).get(worldId, branchId)
   if (!row) fail(404, 'BRANCH_NOT_FOUND', '找不到这个世界观的世界线')
-  return { id: row.id as string, name: row.name as string, isMain: row.isMain === 1,
+  return { id: row.id as string, name: row.name as string, isMain: row.is_main === 1,
+    version: Number(row.version ?? 1), archivedAt: (row.archived_at ?? null) as string | null,
     parentId: row.parentId as string | null, forkTick: row.forkTick as number | null,
     basisRevision: row.basisRevision as number, createdRevision: row.createdRevision as number,
     universeId: row.universeId as string | null, realmId: row.realmId as string | null }

@@ -66,6 +66,12 @@ function markerOf(db:DatabaseSync, world:string, map:string, layer:string, marke
   return row
 }
 
+function writableMap(db: DatabaseSync, world: string, id: string, expected?: number) {
+  const map = rowById(db, 'world_maps', world, id)
+  scope(db, world, true, String(map.branch_id))
+  writeable(map, expected)
+}
+
 export function registerMaps(api:FastifyInstance) {
   api.get(root, async request => {
     const { projectId }=baseParams.parse(request.params); const db=dbOf(request); const project=scope(db,projectId)
@@ -77,6 +83,7 @@ export function registerMaps(api:FastifyInstance) {
   api.post(root, async (request,reply) => transaction(dbOf(request), () => {
     const {projectId}=baseParams.parse(request.params); const db=dbOf(request); const project=scope(db,projectId,true)
     const args=mapCreate.parse(request.body), branch=branchOf(db,projectId,args.branchId??project.branchId)
+    scope(db,projectId,true,branch.id)
     const row=db.prepare(`INSERT INTO world_maps (id,world_id,branch_id,name,summary,width,height,version)
       VALUES (?,?,?,?,?,?,?,1) RETURNING *`).get(randomUUID(),projectId,branch.id,args.name,args.summary,args.width,args.height)!
     return reply.code(201).send(presentationMap(row))
@@ -98,7 +105,7 @@ export function registerMaps(api:FastifyInstance) {
   api.patch(root+'/:mapId', async request => transaction(dbOf(request), () => {
     const {projectId,mapId}=mapParams.parse(request.params); const db=dbOf(request); scope(db,projectId,true)
     const {expectedVersion,...data}=mapInput.extend({expectedVersion:version}).parse(request.body)
-    writeable(rowById(db,'world_maps',projectId,mapId),expectedVersion)
+    writableMap(db,projectId,mapId,expectedVersion)
     return presentationMap(patchRow(db,'world_maps',projectId,mapId,data))
   }))
   api.patch(root+'/:mapId/archive', async request => transaction(dbOf(request), () => {
@@ -108,7 +115,7 @@ export function registerMaps(api:FastifyInstance) {
   }))
   api.post(root+'/:mapId/layers',{bodyLimit:3*1024*1024},async (request,reply)=>transaction(dbOf(request),()=>{
     const {projectId,mapId}=mapParams.parse(request.params); const db=dbOf(request); scope(db,projectId,true)
-    writeable(rowById(db,'world_maps',projectId,mapId))
+    writableMap(db,projectId,mapId)
     const args=layerInput.parse(request.body); validInterval(args.fromTick,args.toTick)
     if(args.image) mapAssetBytes(args.image.mime,args.image.base64)
     const row=db.prepare(`INSERT INTO map_layers (id,world_id,map_id,name,sort_index,from_tick,to_tick,image_mime,image_base64,version)
@@ -118,7 +125,7 @@ export function registerMaps(api:FastifyInstance) {
   }))
   api.patch(root+'/:mapId/layers/:layerId',{bodyLimit:3*1024*1024},async request=>transaction(dbOf(request),()=>{
     const {projectId,mapId,layerId}=layerParams.parse(request.params); const db=dbOf(request); scope(db,projectId,true)
-    writeable(rowById(db,'world_maps',projectId,mapId))
+    writableMap(db,projectId,mapId)
     const args=layerInput.extend({expectedVersion:version}).parse(request.body)
     writeable(layerOf(db,projectId,mapId,layerId),args.expectedVersion)
     if(args.image) mapAssetBytes(args.image.mime,args.image.base64)
@@ -127,7 +134,7 @@ export function registerMaps(api:FastifyInstance) {
   }))
   api.patch(root+'/:mapId/layers/:layerId/archive',async request=>transaction(dbOf(request),()=>{
     const {projectId,mapId,layerId}=layerParams.parse(request.params); const db=dbOf(request); scope(db,projectId,true)
-    writeable(rowById(db,'world_maps',projectId,mapId)); layerOf(db,projectId,mapId,layerId)
+    writableMap(db,projectId,mapId); layerOf(db,projectId,mapId,layerId)
     const {expectedVersion,archived}=archiveBody.parse(request.body)
     return presentationLayer(setArchived(db,'map_layers',projectId,layerId,archived,expectedVersion))
   }))
@@ -140,7 +147,7 @@ export function registerMaps(api:FastifyInstance) {
   })
   api.post(root+'/:mapId/layers/:layerId/markers',async (request,reply)=>transaction(dbOf(request),()=>{
     const {projectId,mapId,layerId}=layerParams.parse(request.params); const db=dbOf(request); scope(db,projectId,true)
-    writeable(rowById(db,'world_maps',projectId,mapId)); writeable(layerOf(db,projectId,mapId,layerId))
+    writableMap(db,projectId,mapId); writeable(layerOf(db,projectId,mapId,layerId))
     const args=markerInput.parse(request.body); validInterval(args.fromTick,args.toTick)
     if(args.entityId) requireEntity(db,projectId,args.entityId)
     const row=db.prepare(`INSERT INTO map_markers (id,world_id,map_id,layer_id,entity_id,label,note,x,y,from_tick,to_tick,version)
@@ -150,7 +157,7 @@ export function registerMaps(api:FastifyInstance) {
   }))
   api.patch(root+'/:mapId/layers/:layerId/markers/:markerId',async request=>transaction(dbOf(request),()=>{
     const {projectId,mapId,layerId,markerId}=markerParams.parse(request.params); const db=dbOf(request); scope(db,projectId,true)
-    writeable(rowById(db,'world_maps',projectId,mapId)); writeable(layerOf(db,projectId,mapId,layerId))
+    writableMap(db,projectId,mapId); writeable(layerOf(db,projectId,mapId,layerId))
     const args=markerInput.extend({expectedVersion:version}).parse(request.body)
     writeable(markerOf(db,projectId,mapId,layerId,markerId),args.expectedVersion)
     if(args.entityId) requireEntity(db,projectId,args.entityId)
@@ -159,7 +166,7 @@ export function registerMaps(api:FastifyInstance) {
   }))
   api.patch(root+'/:mapId/layers/:layerId/markers/:markerId/archive',async request=>transaction(dbOf(request),()=>{
     const {projectId,mapId,layerId,markerId}=markerParams.parse(request.params); const db=dbOf(request); scope(db,projectId,true)
-    writeable(rowById(db,'world_maps',projectId,mapId)); writeable(layerOf(db,projectId,mapId,layerId)); markerOf(db,projectId,mapId,layerId,markerId)
+    writableMap(db,projectId,mapId); writeable(layerOf(db,projectId,mapId,layerId)); markerOf(db,projectId,mapId,layerId,markerId)
     const {expectedVersion,archived}=archiveBody.parse(request.body)
     return presentationMarker(setArchived(db,'map_markers',projectId,markerId,archived,expectedVersion))
   }))

@@ -20,6 +20,7 @@ const source = definitionNameSchema.shape.name
 const interval = { from: boundarySchema, to: boundarySchema }
 const context = { expectedRevision: sequenceSchema.nullable(), source, canonStatus: canonStatusSchema }
 export const factWriteSchema = z.discriminatedUnion('operation', [
+  z.strictObject({ operation: z.literal('retire'), factId: projectIdSchema, expectedRevision: sequenceSchema.nullable() }),
   z.strictObject({ operation: z.literal('add'), fieldId: projectIdSchema, value: factValueSchema, ...context, ...interval }),
   z.strictObject({ operation: z.literal('quickAdd'), fieldKey: source, value: factValueSchema, ...context, ...interval }),
   z.strictObject({
