@@ -1,3 +1,4 @@
+import { z } from 'zod'
 import type { DatabaseSync } from 'node:sqlite'
 import { mapAssetBytes } from '../v03/maps.js'
 import { verifySimulationData } from '../v04/integrity.js'
@@ -11,6 +12,22 @@ export function verifyNewProjectData(db: DatabaseSync, schemaVersion: number, re
     if (db.prepare(`SELECT 1 FROM diagnostic_origins o WHERE o.kind=? AND NOT EXISTS
       (SELECT 1 FROM ${table} t WHERE t.id=o.record_id AND t.world_id=o.world_id) LIMIT 1`).get(kind)) {
       reject('检查例外的来源编号无效')
+    }
+  }
+
+  if (schemaVersion >= 10) {
+    const archived = db.prepare(`SELECT 1 FROM worldline_forks f
+      JOIN branches p ON p.world_id=f.world_id AND p.id=f.parent_id
+      JOIN branches b ON b.world_id=f.world_id AND b.id=f.branch_id
+      WHERE p.archived_at IS NOT NULL AND b.archived_at IS NULL LIMIT 1`).get()
+    if (archived) reject('已删除的世界线仍有在用子分支')
+    for (const table of ['branches', 'historical_snapshots']) {
+      const stamp = table === 'branches' ? ',archived_at' : ''
+      for (const row of db.prepare('SELECT version' + stamp + ' FROM ' + table).iterate()) {
+        if (!Number.isSafeInteger(row.version) || (row.archived_at != null && !z.iso.datetime().safeParse(row.archived_at).success)) {
+          reject('无效的记录版本或删除时间')
+        }
+      }
     }
   }
 

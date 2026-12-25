@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { z } from 'zod'
 import { executionConfig, experimentNote, experimentTitle, scalar, simulationLimits as limits, variableKey } from '../../shared/simulation.js'
-import { tickSchema } from '../../shared/time.js'
+import { sequenceSchema, tickSchema } from '../../shared/time.js'
 import { fact } from '../history/statements.js'
 import { normalizeProgram, numericKeys, traceSignature } from './engine.js'
 import { builtins, scalarOf } from './store.js'
@@ -46,10 +46,18 @@ export function verifySimulationData(db:DatabaseSync,reject:(message:string)=>ne
   const versions=db.prepare('SELECT program_json FROM simulation_rule_versions WHERE world_id=? AND id=?')
   const runs=db.prepare('SELECT * FROM simulation_runs WHERE world_id=? AND experiment_id=? ORDER BY id')
   try {
+    // Backups from schema 8 and 9 are verified before migration and lack the lifecycle columns.
+    for(const set of db.prepare('SELECT * FROM simulation_rule_sets').iterate()) {
+      if('version' in set)sequenceSchema.parse(set.version)
+    }
     for(const item of db.prepare('SELECT program_json FROM simulation_rule_versions').iterate()) {
       if(!normalizeProgram(json(item.program_json)).rules.length)reject('推演模板未包含规则')
     }
     for(const exp of db.prepare('SELECT * FROM simulation_experiments ORDER BY id').iterate()) {
+      if('version' in exp) {
+        sequenceSchema.parse(exp.version)
+        if(exp.archived_at!==null)z.iso.datetime().parse(exp.archived_at)
+      }
       const inputs=bindings.all(exp.world_id!,exp.id!)
       if(inputs.length>limits.variables)reject('推演输入数量超出限制')
       const vars=inputs.map(row=>({key:variableKey.parse(row.variable_key),value:scalar.parse(json(row.initial_json))}))

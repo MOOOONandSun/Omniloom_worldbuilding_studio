@@ -98,7 +98,7 @@ try {
   const projects = await start()
   assert.equal(projects.length, 1)
   assert.equal(projects[0].id, worldId)
-  assert.equal(app.db.prepare('SELECT max(version) AS n FROM schema_migrations').get().n, 9)
+  assert.equal(app.db.prepare('SELECT max(version) AS n FROM schema_migrations').get().n, 10)
   checkDocuments(worldId, digest)
   const p = '/projects/' + worldId
   const assets = p + '/v05/attachments'
@@ -157,8 +157,8 @@ try {
   await checkFiles(p)
 
   const preview = await json(p + '/export/preview')
-  assert.equal(preview.schemaVersion, 9)
-  assert.equal(preview.version, 7)
+  assert.equal(preview.schemaVersion, 10)
+  assert.equal(preview.version, 8)
   assert.ok(preview.canReimport && preview.bytes > 32 * 1024 * 1024)
   const startTime = performance.now()
   const download = await send(p + '/export')
@@ -182,7 +182,7 @@ try {
   checkDocuments(copy.projectId, digest)
   await checkFiles('/projects/' + copy.projectId)
   const checkpoint = await json('/backups', {})
-  assert.equal(checkpoint.schemaVersion, 9)
+  assert.equal(checkpoint.schemaVersion, 10)
   const cli = fileURLToPath(new URL('./import-project.mjs', import.meta.url))
   await promisify(execFile)(process.execPath, [cli, file], { windowsHide: true, timeout: 120_000 })
   const after = await json('/projects')

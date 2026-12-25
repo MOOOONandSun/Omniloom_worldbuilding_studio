@@ -202,7 +202,8 @@ export function registerWorldlines(api: FastifyInstance) {
     const { projectId } = baseParams.parse(request.params); const db = dbOf(request); scope(db,projectId,true)
     const input = snapshotInput.parse(request.body)
     const location = resolve(db,projectId,input)
-    const row = db.prepare('INSERT INTO historical_snapshots VALUES (?,?,?,?,?,?,?,?) RETURNING *')
+    const row = db.prepare(`INSERT INTO historical_snapshots (id,world_id,branch_id,name,summary,tick,revision,captured_at)
+      VALUES (?,?,?,?,?,?,?,?) RETURNING *`)
       .get(randomUUID(),projectId,location.branchId,input.name,input.summary,input.tick,location.revision || null,new Date().toISOString())!
     return reply.code(201).send(dtoSnapshot(row))
   }))

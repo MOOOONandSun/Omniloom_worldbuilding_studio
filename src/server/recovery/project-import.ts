@@ -10,7 +10,7 @@ import { openStorage } from '../storage/index.js'
 import { migrate, transaction } from '../storage/migrations.js'
 import { currentSchemaVersion, projectTables, referenceSchema, verify } from './store.js'
 
-const schemaVersions = { 1: 3, 2: 4, 3: 5, 4: 6, 5: 7, 6: 8, 7: 9 } as const
+const schemaVersions = { 1: 3, 2: 4, 3: 5, 4: 6, 5: 7, 6: 8, 7: 9, 8: 10 } as const
 type FileVersion = keyof typeof schemaVersions
 type Table = typeof projectTables[number]
 type Scalar = null | string | number
@@ -19,7 +19,7 @@ type Data = Map<Table, Iterable<Row>>
 
 const envelope = z.strictObject({
   application: z.literal('omniloom'), format: z.literal('project-json'),
-  version: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4), z.literal(5), z.literal(6), z.literal(7)]),
+  version: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4), z.literal(5), z.literal(6), z.literal(7), z.literal(8)]),
   schemaVersion: z.number().int().optional(), exportedAt: z.iso.datetime(),
   projectId: z.string().min(1).max(200), data: z.record(z.string(), z.unknown()),
 })

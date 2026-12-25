@@ -88,7 +88,8 @@ export function createExperiment(db:DatabaseSync,world:string,input:ExperimentIn
     const p=scope(db,world,true,input.branchId), rev=input.basisRevision??p.latest??0
     const branch=branchRevision(db,world,p.branchId,rev)
     const now=new Date().toISOString(), id=randomUUID(), keySet=new Set<string>(), fields=new Set<string>()
-    db.prepare('INSERT INTO simulation_experiments VALUES (?,?,?,?,?,?,?,?,?)')
+    db.prepare(`INSERT INTO simulation_experiments
+      (id,world_id,branch_id,basis_revision,title,note,start_tick,step_ticks,created_at) VALUES (?,?,?,?,?,?,?,?,?)`)
       .run(id,world,branch.id,rev||null,input.title,input.note,input.startTick,input.stepTicks,now)
     const insert=db.prepare('INSERT INTO simulation_bindings VALUES (?,?,?,?,?,?,?,?,?)')
     for(const entry of input.bindings) {
@@ -156,7 +157,8 @@ function insertVersion(db:DatabaseSync,world:string,setId:string,version:number,
 export function createRuleSet(db:DatabaseSync,world:string,input:{name:string;summary:string;program:unknown}) {
   return transaction(db,()=>{
     scope(db,world,true)
-    const row=db.prepare('INSERT INTO simulation_rule_sets VALUES (?,?,?,?,?) ON CONFLICT(world_id,name) DO NOTHING RETURNING *')
+    const row=db.prepare(`INSERT INTO simulation_rule_sets (id,world_id,name,summary,created_at)
+      VALUES (?,?,?,?,?) ON CONFLICT(world_id,name) DO NOTHING RETURNING *`)
       .get(randomUUID(),world,input.name,input.summary,new Date().toISOString())
     if(!row)fail(409,'SIM_RULE_SET_NAME_TAKEN','当前世界观已有同名规则集')
     return {...ruleSetDto(row),latest:insertVersion(db,world,String(row.id),1,normalizeProgram(input.program))}

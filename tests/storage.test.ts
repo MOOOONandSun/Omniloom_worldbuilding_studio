@@ -160,7 +160,7 @@ it('无主分支的项目不能提交，主分支失败时不留下项目', () =
 
   const { worldId, branchId } = createProject(db, { name: '新项目', timeUnit: '秒' })
   expect(db.prepare('SELECT main_branch_id FROM worlds WHERE id = ?').get(worldId)?.main_branch_id).toBe(branchId)
-  expect(() => db.prepare("INSERT INTO branches VALUES ('duplicate', ?, '第二个主分支', 1)").run(worldId)).toThrow()
+  expect(() => db.prepare("INSERT INTO branches (id,world_id,name,is_main) VALUES ('duplicate', ?, '第二个主分支', 1)").run(worldId)).toThrow()
   expect(() => db.prepare('UPDATE branches SET is_main = 0 WHERE id = ?').run(branchId)).toThrow()
   expect(() => db.prepare('DELETE FROM branches WHERE id = ?').run(branchId)).toThrow()
 })
@@ -375,7 +375,7 @@ it('004 至 007 串行迁移幂等，v3 升新版与从零建库一致并无损�
     const upgraded = openStorage(path)
     try {
       expect(upgraded.prepare('SELECT version FROM schema_migrations ORDER BY version').all().map(row => row.version))
-        .toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9])
+        .toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
       if (attempt === 0) {
         const fresh = openMemory()
         const shape = (conn: DatabaseSync) => JSON.stringify(conn.prepare(`

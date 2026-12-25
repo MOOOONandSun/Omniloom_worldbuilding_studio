@@ -10,7 +10,7 @@ import { backend, known, text, unlimited, type Imported } from './backend-fixtur
 
 const digest = (data: string | Buffer) => createHash('sha256').update(data).digest('hex')
 const now = '2026-01-01T00:00:00.000Z'
-const schemas = [3, 4, 5, 6, 7, 8, 9] as const
+const schemas = [3, 4, 5, 6, 7, 8, 9, 10] as const
 
 // Build fixtures with exactly the migrations shipped at each version. Never open a user's files.
 function seed(db: DatabaseSync, schema: number) {

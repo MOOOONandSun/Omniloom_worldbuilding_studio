@@ -16,8 +16,8 @@ import { ProjectRequestError } from '../projects/store.js'
 import { verifyNewProjectData } from './project-integrity.js'
 import { verifyAttachments } from '../v05/files.js'
 
-export const currentSchemaVersion = 9 as const
-export type SupportedSchemaVersion = 3 | 4 | 5 | 6 | 7 | 8 | 9
+export const currentSchemaVersion = 10 as const
+export type SupportedSchemaVersion = 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10
 
 export const projectTables = [
   'worlds', 'branches', 'entity_types', 'components', 'entities', 'entity_components',
@@ -38,7 +38,7 @@ const tables = projectTables
 
 const manifestSchema = z.strictObject({
   application: z.literal('omniloom'), format: z.literal('sqlite-backup'), version: z.literal(1),
-  schemaVersion: z.union([z.literal(3), z.literal(4), z.literal(5), z.literal(6), z.literal(7), z.literal(8), z.literal(9)]), id: z.uuid(), createdAt: z.iso.datetime(),
+  schemaVersion: z.union([z.literal(3), z.literal(4), z.literal(5), z.literal(6), z.literal(7), z.literal(8), z.literal(9), z.literal(10)]), id: z.uuid(), createdAt: z.iso.datetime(),
   kind: z.enum(['manual', 'safety']), checksum: z.string().regex(/^[0-9a-f]{64}$/),
   bytes: z.number().int().positive(), projectCount: z.number().int().nonnegative(),
 })

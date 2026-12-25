@@ -272,7 +272,7 @@ describe('本地服务', () => {
         headers: { host: tunnelHost, cookie: cookieA },
       })
       expect(exportedA.statusCode, exportedA.body).toBe(200)
-      expect(exportedA.json()).toMatchObject({ format: 'project-json', version: 7, schemaVersion: 9, projectId: projectA.id })
+      expect(exportedA.json()).toMatchObject({ format: 'project-json', version: 8, schemaVersion: 10, projectId: projectA.id })
 
       const importedA = await publicApp.inject({
         method: 'POST', url: '/api/projects/import',
