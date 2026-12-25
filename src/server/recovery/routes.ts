@@ -1,10 +1,10 @@
-import type { FastifyInstance, FastifyRequest } from 'fastify'
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { z } from 'zod'
 import { randomUUID } from 'node:crypto'
 import { databaseGenerationHeader } from '../../shared/backups.js'
 import type { Readable } from 'node:stream'
 import { createBackup, listBackups, previewBackup, restoreBackup } from './store.js'
-import { importProject } from './project-import.js'
+import { importProject, previewProjectImport } from './project-import.js'
 import { exportFile, limits, measureProject, receiveFile, temporaryTransfer, TransferLimitError } from './project-file.js'
 
 const params = z.strictObject({ id: z.uuid() })
@@ -44,16 +44,13 @@ export function registerBackups(api: FastifyInstance) {
     const gen = generationOf(key)
     const path = request.url.split('?')[0]
     reply.header(databaseGenerationHeader, gen)
-    if (request.publicSpace) {
-      pending.set(request, gen)
-    }
     if (request.method === 'GET' || request.method === 'HEAD' ||
       path === '/api/session/login' || path === '/api/session/logout') return
     const supplied = request.headers[databaseGenerationHeader]
     const browser = request.headers['sec-fetch-site'] !== undefined ||
       request.headers['sec-fetch-mode'] !== undefined || request.headers['user-agent']?.startsWith('Mozilla/')
     if (pending.get(request) !== gen || ((browser || supplied !== undefined) && supplied !== gen)) {
-      if (path === '/api/projects/import' && request.method === 'POST') {
+      if ((path === '/api/projects/import' || path === '/api/projects/import/preview') && request.method === 'POST') {
         if (Number(request.headers['content-length']) > limits.maxBytes) throw new TransferLimitError()
         await receiveFile((request.body as { stream: Readable }).stream)
       }
@@ -77,12 +74,13 @@ export function registerBackups(api: FastifyInstance) {
     return result
   })
   api.register(async imports => {
-    // Only this route consumes raw bytes. Authorization runs before any temporary files are opened.
+    // Both import routes consume raw bytes after authorization.
     imports.removeContentTypeParser('application/json')
     imports.addContentTypeParser(['application/json', 'application/octet-stream'], (_request, stream, done) => {
       done(null, { stream })
     })
-    imports.post<{ Body: { stream: Readable } }>('/projects/import', { bodyLimit: limits.maxBytes }, async (request, reply) => {
+    type Upload = { Body: { stream: Readable } }
+    async function upload(request: FastifyRequest<Upload>, reply: FastifyReply, preview: boolean) {
       if (Number(request.headers['content-length']) > limits.maxBytes) {
         throw new TransferLimitError()
       }
@@ -92,11 +90,16 @@ export function registerBackups(api: FastifyInstance) {
         if (pending.get(request) !== generationOf(spaceKey(request))) {
           return reply.code(409).send({ code: 'RESTORED', message: '上传期间已恢复整库，请刷新后重新导入' })
         }
+        if (preview) return reply.code(200).send(previewProjectImport(work))
         return reply.code(201).send(importProject(database(request), work))
       } finally {
         work.cleanup()
       }
-    })
+    }
+    imports.post<Upload>('/projects/import', { bodyLimit: limits.maxBytes },
+      (request, reply) => upload(request, reply, false))
+    imports.post<Upload>('/projects/import/preview', { bodyLimit: limits.maxBytes },
+      (request, reply) => upload(request, reply, true))
   })
   api.get('/projects/:id/export/preview', async request => {
     const { db, id } = exportSource(request)

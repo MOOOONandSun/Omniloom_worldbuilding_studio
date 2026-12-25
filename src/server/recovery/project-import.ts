@@ -185,7 +185,17 @@ function release(action: () => void) {
   catch { console.warn('单世界导入临时资源关闭失败') }
 }
 
-export function importProject(db: DatabaseSync, work: { file: string; dir: string }) {
+type Transfer = { file: string; dir: string }
+interface Summary {
+  name: string
+  version: FileVersion
+  schemaVersion: number
+  sourceSchemaVersion: number
+  counts: Record<string, number>
+}
+
+function withCheckedProject<T>(work: Transfer, finish: (summary: Summary, checked: DatabaseSync,
+  projectId: string, mainBranchId: string) => T): T {
   const fd = openSync(work.file, 'r')
   try {
     const input = new ProjectFile(fd)
@@ -207,18 +217,15 @@ export function importProject(db: DatabaseSync, work: { file: string; dir: strin
         const projectId = mapped.projectId
         const result = checked.prepare('SELECT name, main_branch_id AS mainBranchId FROM worlds WHERE id = ?').get(projectId)!
         const counts: Record<string, number> = {}
-        const rows: Data = new Map()
         for (const table of knownTables(checked)) {
-          rows.set(table, readData(checked, table))
           if (table !== 'diagnostic_origins') {
             counts[table] = Number(checked.prepare('SELECT count(*) AS n FROM ' + quote(table)).get()!.n)
           }
         }
-        copyVerifiedRows(db, rows, () => {
-          if (db.prepare('PRAGMA foreign_key_check').get()) reject('导入的引用校验失败，未写入数据')
-        })
-        return { projectId, name: result.name as string, mainBranchId: result.mainBranchId as string,
-          schemaVersion: currentSchemaVersion, counts }
+        return finish({
+          name: result.name as string, version: file.version, schemaVersion: currentSchemaVersion,
+          sourceSchemaVersion: version, counts,
+        }, checked, projectId, result.mainBranchId as string)
       } finally {
         release(() => checked.close())
       }
@@ -231,4 +238,19 @@ export function importProject(db: DatabaseSync, work: { file: string; dir: strin
   } finally {
     release(() => closeSync(fd))
   }
+}
+
+export function previewProjectImport(work: Transfer) {
+  return withCheckedProject(work, summary => summary)
+}
+
+export function importProject(db: DatabaseSync, work: Transfer) {
+  return withCheckedProject(work, ({ name, schemaVersion, counts }, checked, projectId, mainBranchId) => {
+    const rows: Data = new Map()
+    for (const table of knownTables(checked)) rows.set(table, readData(checked, table))
+    copyVerifiedRows(db, rows, () => {
+      if (db.prepare('PRAGMA foreign_key_check').get()) reject('导入的引用校验失败，未写入数据')
+    })
+    return { projectId, name, mainBranchId, schemaVersion, counts }
+  })
 }

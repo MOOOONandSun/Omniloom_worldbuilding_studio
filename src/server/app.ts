@@ -99,7 +99,7 @@ export function createApp(options: CreateAppOptions = {}) {
 
       api.get('/session', async request => {
         if (!publicSpaces) return { publicMode: false, authenticated: true }
-        const session = publicSpaces.readSession(request.headers)
+        const session = request.publicSpace
         if (!session) return { publicMode: true, authenticated: false }
         return { publicMode: true, authenticated: true, spaceLabel: session.label }
       })
@@ -123,20 +123,27 @@ export function createApp(options: CreateAppOptions = {}) {
 
       api.post('/session/logout', async (request, reply) => {
         if (publicSpaces) {
+          request.publicSpace = null
           reply.header('Set-Cookie', publicSpaces.clearSessionCookie(request.headers))
         }
         return { publicMode: Boolean(publicSpaces), authenticated: !publicSpaces }
       })
 
       if (publicSpaces) {
+        // Resolve identity before the generation snapshot, without opening SQLite.
+        api.addHook('onRequest', async request => {
+          request.publicSpace = publicSpaces.readSession(request.headers)
+        })
         api.addHook('preHandler', async (request, reply) => {
           const path = request.url.split('?')[0] ?? ''
           if (path === '/api/session' || path === '/api/session/login' || path === '/api/session/logout') return
           const session = publicSpaces.readSession(request.headers)
-          if (!session) {
+          // A session can expire while the request body is arriving.
+          if (!session || session.spaceId !== request.publicSpace?.spaceId) {
             return reply.code(401).send({ code: 'AUTH_REQUIRED', message: '请先输入测试邀请码进入你的独立空间' })
           }
-          request.publicSpace = session
+          // Import previews use temporary databases only, even on the first visit.
+          if (request.method === 'POST' && request.routeOptions.url === '/api/projects/import/preview') return
           request.db = publicSpaces.getDatabase(session.spaceId)
         })
       }
