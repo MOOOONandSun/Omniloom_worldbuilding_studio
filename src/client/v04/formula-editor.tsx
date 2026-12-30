@@ -1,16 +1,20 @@
 import { useEffect, useRef, useState } from 'react'
 import { comparison, formulaOperator, formulaUnary, simulationLimits, variableKey } from '../../shared/simulation'
 import type { Condition, Formula, Program, SimulationRule } from '../../shared/simulation'
-import { request } from '../api'
+import { request, RequestError } from '../api'
+import { ConfirmDialog } from '../guide'
+import type { ConfirmRequest } from '../guide'
 import type { Run } from '../main'
 import { RemoteStatus, useRemote } from '../history/common'
 import {
   binaryOpLabels, comparisonLabels, formatCondition, formatFormula, mergePagedItems, unaryOpLabels,
 } from './types'
 import type {
-  BuiltinTemplate, PageResult, RuleSetCreateResult, RuleSetDetail, RuleSetSummary, RuleVersionDetail, RuleVersionSummary,
+  BuiltinTemplate, PageResult, RuleSetCreateResult, RuleSetDeleteResult, RuleSetDetail, RuleSetPatchResult, RuleSetSummary, RuleVersionDetail, RuleVersionSummary,
 } from './types'
+import { formatErrorWithCounts } from '../v11/types'
 import './v04.css'
+import '../v11/v11.css'
 
 type BinaryOp = keyof typeof binaryOpLabels
 type UnaryOp = keyof typeof unaryOpLabels
@@ -498,6 +502,9 @@ export function RuleSetsManager({
   const [newSummary, setNewSummary] = useState('')
   const [newProgram, setNewProgram] = useState<Program>({ rules: [] })
   const [editingNewVersion, setEditingNewVersion] = useState<Program>()
+  const [editingMeta, setEditingMeta] = useState<{ id: string; version: number; name: string; summary: string }>()
+  const [metaError, setMetaError] = useState('')
+  const [confirmReq, setConfirmReq] = useState<ConfirmRequest>()
 
   // Paginated rule sets (V0.4 nextOffset protocol)
   const [ruleSets, setRuleSets] = useState<RuleSetSummary[]>([])
@@ -535,7 +542,7 @@ export function RuleSetsManager({
   const effectiveSetId = ruleSets.some(s => s.id === selectedSetId) ? selectedSetId : (ruleSets[0]?.id ?? '')
 
   // Paginated versions for selected rule set (V0.4 nextOffset protocol)
-  const [setDetailMeta, setSetDetailMeta] = useState<{ id: string; name: string; summary: string }>()
+  const [setDetailMeta, setSetDetailMeta] = useState<{ id: string; name: string; summary: string; version: number }>()
   const [verItems, setVerItems] = useState<RuleVersionSummary[]>([])
   const [verNextOffset, setVerNextOffset] = useState<number | null>(null)
   const [verLoaded, setVerLoaded] = useState(false)
@@ -550,7 +557,7 @@ export function RuleSetsManager({
     try {
       const page = await request<RuleSetDetail>(`${root}/v04/rule-sets/${setId}?limit=50&offset=${offset}`)
       if (reqId !== verReqRef.current) return
-      setSetDetailMeta({ id: page.id, name: page.name, summary: page.summary })
+      setSetDetailMeta({ id: page.id, name: page.name, summary: page.summary, version: page.version })
       setVerItems(prev => mergePagedItems(prev, page.items, append))
       setVerNextOffset(page.nextOffset)
       setVerLoaded(true)
@@ -566,6 +573,8 @@ export function RuleSetsManager({
   useEffect(() => {
     verReqRef.current += 1
     setSetDetailMeta(undefined)
+    setEditingMeta(undefined)
+    setMetaError('')
     setVerItems([])
     setVerNextOffset(null)
     setVerLoaded(false)
@@ -612,10 +621,88 @@ export function RuleSetsManager({
       })
       setEditingNewVersion(undefined)
       setSelectedVerId(created.id)
-      setRuleSets(prev => prev.map(s => s.id === targetSetId ? { ...s, latestVersion: created.version } : s))
+      setRuleSets(prev => prev.map(s => s.id === targetSetId
+        ? { ...s, latestVersion: created.version, version: created.ruleSetVersion ?? s.version }
+        : s))
+      if (created.ruleSetVersion !== undefined) {
+        setSetDetailMeta(prev => prev && prev.id === targetSetId ? { ...prev, version: created.ruleSetVersion! } : prev)
+        setEditingMeta(prev => prev && prev.id === targetSetId ? { ...prev, version: created.ruleSetVersion! } : prev)
+      }
       await fetchVersionsPage(targetSetId, 0, false)
       onRuleSetsChanged()
     }, `已发布新版本 v${latestNum + 1}`)
+  }
+
+  function saveRuleSetMeta() {
+    if (readOnly || !editingMeta || !editingMeta.name.trim()) return
+    setMetaError('')
+    run(async () => {
+      try {
+        const updated = await request<RuleSetPatchResult>(`${root}/v04/rule-sets/${editingMeta.id}`, 'PATCH', {
+          name: editingMeta.name.trim(),
+          summary: editingMeta.summary.trim(),
+          expectedVersion: editingMeta.version,
+        })
+        setEditingMeta(undefined)
+        setSetDetailMeta(prev => prev && prev.id === updated.id
+          ? { ...prev, name: updated.name, summary: updated.summary, version: updated.version }
+          : prev)
+        setRuleSets(prev => prev.map(s => s.id === updated.id
+          ? { ...s, name: updated.name, summary: updated.summary, version: updated.version }
+          : s))
+        onRuleSetsChanged()
+      } catch (err) {
+        if (err instanceof RequestError && err.code === 'SIM_RULE_SET_CHANGED') {
+          try {
+            const latest = await request<RuleSetDetail>(`${root}/v04/rule-sets/${editingMeta.id}?limit=1&offset=0`)
+            setEditingMeta(prev => prev && prev.id === latest.id ? { ...prev, version: latest.version } : prev)
+            setSetDetailMeta(prev => prev && prev.id === latest.id
+              ? { ...prev, name: latest.name, summary: latest.summary, version: latest.version }
+              : prev)
+            setRuleSets(prev => prev.map(s => s.id === latest.id
+              ? { ...s, name: latest.name, summary: latest.summary, version: latest.version }
+              : s))
+            setMetaError(`该规则集已在其他页面更新（最新名称「${latest.name}」）。已保留当前输入并同步最新版本号，核对后可再次点击「保存修改」覆盖保存。`)
+          } catch {
+            setMetaError('该规则集已在其他页面更新，请刷新列表后重新核对。')
+          }
+          await fetchVersionsPage(editingMeta.id, 0, false)
+          throw new RequestError('REVIEW_ENTRY', '规则集版本已变更')
+        }
+        throw err
+      }
+    }, '规则集名称与说明已保存')
+  }
+
+  function confirmDeleteRuleSet(meta: { id: string; name: string; version: number }) {
+    if (readOnly) return
+    setConfirmReq({
+      title: '彻底删除规则集',
+      message: `永久删除规则集「${meta.name}」及其全部版本？仅当所有版本均未被任何推演运行（含已放弃运行）引用时才可删除，不可撤销。`,
+      confirmLabel: '确认删除规则集',
+      cancelLabel: '取消',
+      onConfirm: () => run(async () => {
+        setMetaError('')
+        try {
+          const q = new URLSearchParams({ expectedVersion: String(meta.version) })
+          await request<RuleSetDeleteResult>(`${root}/v04/rule-sets/${meta.id}?${q}`, 'DELETE')
+          setEditingMeta(undefined)
+          setEditingNewVersion(undefined)
+          setSelectedSetId('')
+          setSelectedVerId('')
+          setRefreshKey(k => k + 1)
+          onRuleSetsChanged()
+        } catch (err) {
+          if (err instanceof RequestError && err.code === 'SIM_RULE_SET_CHANGED') {
+            await fetchVersionsPage(meta.id, 0, false)
+            setMetaError('规则集已在其他页面更新，原删除确认已失效，请重新核对后再决定是否删除。')
+            throw new RequestError('REVIEW_ENTRY', '规则集版本已变更')
+          }
+          setMetaError(formatErrorWithCounts(err, pro, '删除规则集失败，请核对引用状态。'))
+          throw new RequestError('REVIEW_ENTRY', '删除规则集受阻')
+        }
+      }, '规则集及其全部版本已彻底删除'),
+    })
   }
 
   return <div className="v03-shell">
@@ -703,12 +790,48 @@ export function RuleSetsManager({
                   <h3 style={{ margin: 0 }}>{setDetailMeta.name}</h3>
                   {setDetailMeta.summary && <small>{setDetailMeta.summary}</small>}
                 </div>
-                {pro && !readOnly && verRemote.value && !editingNewVersion && (
-                  <button type="button" onClick={() => setEditingNewVersion(structuredClone(verRemote.value!.program))}>
-                    基于此版追加新版本
-                  </button>
+                {pro && !readOnly && (
+                  <div className="wrap">
+                    {verRemote.value && !editingNewVersion && (
+                      <button type="button" onClick={() => setEditingNewVersion(structuredClone(verRemote.value!.program))}>
+                        基于此版追加新版本
+                      </button>
+                    )}
+                    <button type="button" className="quiet" onClick={() => {
+                      setMetaError('')
+                      setEditingMeta({
+                        id: setDetailMeta.id,
+                        version: setDetailMeta.version,
+                        name: setDetailMeta.name,
+                        summary: setDetailMeta.summary,
+                      })
+                    }}>编辑名称/说明</button>
+                    <button type="button" className="v11-danger-btn" onClick={() => confirmDeleteRuleSet(setDetailMeta)}>
+                      删除规则集
+                    </button>
+                  </div>
                 )}
               </div>
+
+              {metaError && <p role="alert" className="warning">{metaError}</p>}
+
+              {editingMeta && editingMeta.id === setDetailMeta.id && pro && !readOnly && (
+                <div className="v03-card" aria-label="编辑规则集信息">
+                  <h4>编辑规则集名称与说明</h4>
+                  <div className="pair">
+                    <label>规则集名称
+                      <input maxLength={120} value={editingMeta.name} onChange={e => setEditingMeta({ ...editingMeta, name: e.target.value })} />
+                    </label>
+                    <label>说明
+                      <input maxLength={4000} value={editingMeta.summary} onChange={e => setEditingMeta({ ...editingMeta, summary: e.target.value })} />
+                    </label>
+                  </div>
+                  <div className="wrap">
+                    <button type="button" className="primary" disabled={!editingMeta.name.trim()} onClick={saveRuleSetMeta}>保存修改</button>
+                    <button type="button" onClick={() => setEditingMeta(undefined)}>取消</button>
+                  </div>
+                </div>
+              )}
 
               <div className="wrap">
                 {verItems.map(v => (
@@ -747,5 +870,6 @@ export function RuleSetsManager({
         </div>
       ) : <p>尚未保存自定义规则集。</p>)}
     </section>
+    <ConfirmDialog request={confirmReq} onClose={() => setConfirmReq(undefined)} />
   </div>
 }

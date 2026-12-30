@@ -60,6 +60,7 @@ export function TimeView({
   const [inputError, setInputError] = useState('')
   const [refresh, setRefresh] = useState(0)
   const [retiringId, setRetiringId] = useState<string | null>(null)
+  const [retiringFactId, setRetiringFactId] = useState<string | null>(null)
 
   const [panelOpen, setPanelOpen] = useState(() => pro || !!draft)
   const [filtersOpen, setFiltersOpen] = useState(() => pro || !!revision || statuses !== 'canon')
@@ -167,6 +168,7 @@ export function TimeView({
     setInputPrecision(clampedP)
     setInputError('')
     setRetiringId(null)
+    setRetiringFactId(null)
     setSelection({ ...selection, tick: nextTick, precision: clampedP })
   }
 
@@ -196,11 +198,25 @@ export function TimeView({
       )
       setDraft()
       setRetiringId(null)
+      setRetiringFactId(null)
       if (res && typeof res === 'object' && res.createdField) {
         await onOverviewRefresh()
       }
       setRefresh(value => value + 1)
     }, '时间与关系记录已保存')
+  }
+
+  function retireFact(item: TimeFact) {
+    if (!writable || !state) return
+    run(async () => {
+      await request(base + '/facts', 'POST', {
+        operation: 'retire',
+        factId: item.id,
+        expectedRevision: state.revision,
+      })
+      setRetiringFactId(null)
+      setRefresh(value => value + 1)
+    }, '动态事实已移除，历史修订仍完整保留')
   }
 
   function retireRelation(item: TimeRelation) {
@@ -229,10 +245,17 @@ export function TimeView({
       {item.conflict && <strong className="time-conflict-label">{pro ? '单值正史冲突' : '同一属性有不同的正史记录'}</strong>}
       {item.coarseBoundaryHint && <span className="coarse-badge">{coarseBoundaryLabel(calendar, item)}</span>}
       <RecordDetails pro={pro} calendar={calendar} item={item} retired={retired} />
-      {editable && state && writable && applicable.some(field => field.id === item.fieldId) && <div className="wrap">
-        <button type="button" disabled={!!draft} onClick={() => { setDraft(editFact(state, item, 'correct', calendar, precision)); jump('time-actions') }}>更正</button>
-        {canSplit(item.from, item.to, tick) && <button type="button" disabled={!!draft}
-          onClick={() => { setDraft(editFact(state, item, 'change', calendar, precision)); jump('time-actions') }}>记录变化</button>}
+      {editable && state && writable && <div className="wrap">
+        {applicable.some(field => field.id === item.fieldId) && <>
+          <button type="button" disabled={!!draft} onClick={() => { setRetiringFactId(null); setDraft(editFact(state, item, 'correct', calendar, precision)); jump('time-actions') }}>更正</button>
+          {canSplit(item.from, item.to, tick) && <button type="button" disabled={!!draft}
+            onClick={() => { setRetiringFactId(null); setDraft(editFact(state, item, 'change', calendar, precision)); jump('time-actions') }}>记录变化</button>}
+        </>}
+        {retiringFactId === item.id ? <span className="inline-confirm wrap" role="alert">
+          <span>移除后从新修订起不再当前生效，历史修订仍完整保留（不同于设定世界时间结束）。</span>
+          <button type="button" className="primary" onClick={() => retireFact(item)}>确认移除</button>
+          <button type="button" onClick={() => setRetiringFactId(null)}>取消</button>
+        </span> : <button type="button" disabled={!!draft} onClick={() => setRetiringFactId(item.id)}>移除事实</button>}
       </div>}
     </li>
   }

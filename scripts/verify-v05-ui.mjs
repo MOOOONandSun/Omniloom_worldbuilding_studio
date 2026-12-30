@@ -348,6 +348,7 @@ async function runLocalSuite() {
     await tab.setFileInput('section[aria-label="世界观附件"] input[type="file"]', [exact10MibPath])
     await tab.click('上传附件', 'section[aria-label="世界观附件"]')
     await tab.shows('已上传附件「exact-10mib.txt」', 'section[aria-label="世界观附件"]', 40_000)
+    await tab.shows('exact-10mib.txt', 'section[aria-label="世界观附件"] .v05-file-list')
 
     // Rename & description edit + concurrent 409 ATTACHMENT_CHANGED verification
     await tab.click('改名/说明', 'section[aria-label="世界观附件"]')
@@ -560,6 +561,10 @@ async function runLocalSuite() {
     bigRaw.version = 6
     bigRaw.schemaVersion = 8
     delete bigRaw.data.attachments
+    for (const row of bigRaw.data.branches ?? []) { delete row.version; delete row.archived_at }
+    for (const row of bigRaw.data.historical_snapshots ?? []) { delete row.version }
+    for (const row of bigRaw.data.simulation_experiments ?? []) { delete row.version; delete row.archived_at }
+    for (const row of bigRaw.data.simulation_rule_sets ?? []) { delete row.version }
     const bigV6Buf = Buffer.from(JSON.stringify(bigRaw), 'utf8')
     assert.ok(bigV6Buf.length > 32 * 1024 * 1024, `Expected >32 MiB v6 file, got ${bigV6Buf.length}`)
     const bigV6Path = join(fixturesDir, 'large-v6.json')

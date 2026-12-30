@@ -306,6 +306,10 @@ async function runLocalV1Suite() {
   v6Obj.schemaVersion = 8
   v6Obj.data.worlds[0].name = '旧版潮汐档案'
   delete v6Obj.data.attachments
+  for (const row of v6Obj.data.branches ?? []) { delete row.version; delete row.archived_at }
+  for (const row of v6Obj.data.historical_snapshots ?? []) { delete row.version }
+  for (const row of v6Obj.data.simulation_experiments ?? []) { delete row.version; delete row.archived_at }
+  for (const row of v6Obj.data.simulation_rule_sets ?? []) { delete row.version }
   const v6Path = join(workDir, 'legacy-v6.json')
   await writeFile(v6Path, JSON.stringify(v6Obj), 'utf8')
 
@@ -369,7 +373,7 @@ async function runLocalV1Suite() {
     await tab.setFileInput('.import-box input[type="file"]', [v6Path])
     await tab.click('只检查文件', '.import-box')
     await tab.shows('检查通过，尚未导入', '.import-box')
-    await tab.shows('JSON v6（架构 v8 → v9）', '.transfer-import-preview')
+    await tab.shows('JSON v6（架构 v8 → v10）', '.transfer-import-preview')
     assert.equal((await api('/projects')).length, count0, 'Checking v6 must not create world yet')
     await tab.eval(() => document.querySelector('.transfer-import-preview')?.scrollIntoView({ block: 'center' }))
     await wait(120)

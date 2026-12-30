@@ -32,7 +32,10 @@ import type {
   AttachmentRole,
   V05Capabilities,
 } from './types'
+import { emptyAttachmentTrash, previewAttachmentTrash, purgeAttachment } from '../v11/api'
+import type { AttachmentTrashFilter, AttachmentTrashPreview } from '../v11/types'
 import './v05.css'
+import '../v11/v11.css'
 
 const IMAGE_ACCEPT = '.png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp'
 const ALL_ACCEPT = '.png,.jpg,.jpeg,.webp,.pdf,.txt,image/png,image/jpeg,image/webp,application/pdf,text/plain'
@@ -145,6 +148,7 @@ export function SlotImageControl({
   const [trashOpen, setTrashOpen] = useState(false)
   const [trashItems, setTrashItems] = useState<AttachmentRecord[]>([])
   const [trashLoading, setTrashLoading] = useState(false)
+  const [emptyPreview, setEmptyPreview] = useState<AttachmentTrashPreview>()
   const [lightboxItem, setLightboxItem] = useState<AttachmentRecord>()
   const [confirmReq, setConfirmReq] = useState<ConfirmRequest>()
 
@@ -209,6 +213,7 @@ export function SlotImageControl({
     setRecentDeleted(undefined)
     setTrashOpen(false)
     setTrashItems([])
+    setEmptyPreview(undefined)
     if (canQuery) void loadCurrentSlot()
     return () => {
       reqIdRef.current += 1
@@ -329,6 +334,7 @@ export function SlotImageControl({
       setArchivedOld(undefined)
       setRecentDeleted(undefined)
       setPendingReplace(undefined)
+      setEmptyPreview(undefined)
       setNotice(`已恢复${label}「${restored.filename}」。`)
       if (trashOpen) void loadTrashSlots()
       onChanged?.()
@@ -385,6 +391,7 @@ export function SlotImageControl({
             const archived = await setAttachmentArchived(root, target.id, target.version, true)
             setCurrent(null)
             setRecentDeleted(archived)
+            setEmptyPreview(undefined)
             setNotice(`已将${label}「${archived.filename}」移入回收站。`)
             if (trashOpen) void loadTrashSlots()
             onChanged?.()
@@ -406,6 +413,85 @@ export function SlotImageControl({
     } catch (err) {
       const code = err instanceof RequestError ? err.code : 'REQUEST_FAILED'
       setError(friendlyAttachmentError(code, err instanceof Error ? err.message : '下载图片失败。'))
+    }
+  }
+
+  function requestPurgeSlotItem(item: AttachmentRecord) {
+    if (busy || readOnly) return
+    setConfirmReq({
+      title: `彻底删除旧${label}`,
+      message: `永久删除回收站中的「${item.filename}」（${formatBytes(item.bytes)}）？此操作不可撤销，删除后不再计入下次单世界导出容量。`,
+      confirmLabel: '确认彻底删除',
+      cancelLabel: '取消',
+      onConfirm: () => {
+        void (async () => {
+          setBusy(true)
+          setError('')
+          setNotice('')
+          setEmptyPreview(undefined)
+          try {
+            const res = await purgeAttachment(root, item.id, item.version)
+            if (archivedOld?.id === item.id) setArchivedOld(undefined)
+            if (recentDeleted?.id === item.id) setRecentDeleted(undefined)
+            setNotice(`已彻底删除「${item.filename}」，释放 ${formatBytes(res.releasedBytes)}。`)
+            await loadTrashSlots()
+            onChanged?.()
+          } catch (err) {
+            const code = err instanceof RequestError ? err.code : 'REQUEST_FAILED'
+            await loadTrashSlots()
+            setError(friendlyAttachmentError(code, err instanceof Error ? err.message : '彻底删除失败。'))
+          } finally {
+            setBusy(false)
+          }
+        })()
+      },
+    })
+  }
+
+  async function openSlotEmptyPreview() {
+    if (busy || readOnly) return
+    setBusy(true)
+    setError('')
+    setNotice('')
+    try {
+      const filter: AttachmentTrashFilter = { ownerType, ownerId: scopedOwnerId, role }
+      const data = await previewAttachmentTrash(root, filter)
+      if (data.count === 0) {
+        setEmptyPreview(undefined)
+        await loadTrashSlots()
+        setNotice(`此位置的${label}回收站已为空。`)
+      } else {
+        setEmptyPreview(data)
+      }
+    } catch (err) {
+      const code = err instanceof RequestError ? err.code : 'REQUEST_FAILED'
+      setError(friendlyAttachmentError(code, err instanceof Error ? err.message : '无法预览清空范围。'))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function confirmSlotEmpty() {
+    if (!emptyPreview || busy || readOnly) return
+    setBusy(true)
+    setError('')
+    setNotice('')
+    try {
+      const filter: AttachmentTrashFilter = { ownerType, ownerId: scopedOwnerId, role }
+      const res = await emptyAttachmentTrash(root, filter, emptyPreview.token)
+      setEmptyPreview(undefined)
+      setArchivedOld(undefined)
+      setRecentDeleted(undefined)
+      setNotice(`已清空 ${res.purged} 张旧${label}，释放 ${formatBytes(res.releasedBytes)}（下次单世界导出不再计入）。`)
+      await loadTrashSlots()
+      onChanged?.()
+    } catch (err) {
+      const code = err instanceof RequestError ? err.code : 'REQUEST_FAILED'
+      setEmptyPreview(undefined)
+      await loadTrashSlots()
+      setError(friendlyAttachmentError(code, err instanceof Error ? err.message : '清空旧图失败，请重新预览后再试。'))
+    } finally {
+      setBusy(false)
     }
   }
 
@@ -450,8 +536,26 @@ export function SlotImageControl({
     {trashOpen && <div className="v05-trash-strip" aria-label={label + '回收站'}>
       <div className="wrap between">
         <small>已删除的{label}（{trashItems.length}）</small>
-        <button type="button" className="quiet" onClick={() => setTrashOpen(false)}>收起</button>
+        <div className="wrap">
+          {!readOnly && trashItems.length > 0 && (
+            <button type="button" className="v11-danger-btn" disabled={busy} onClick={() => void openSlotEmptyPreview()}>
+              清空此位置旧图
+            </button>
+          )}
+          <button type="button" className="quiet" onClick={() => { setTrashOpen(false); setEmptyPreview(undefined) }}>收起</button>
+        </div>
       </div>
+      {emptyPreview && !readOnly && <div className="v11-inline-confirm" role="region" aria-label={`确认清空${label}回收站`}>
+        <small>
+          即将彻底删除此位置全部 <strong>{emptyPreview.count}</strong> 张回收站旧图，释放 <strong>{formatBytes(emptyPreview.releasedBytes)}</strong>（不可撤销）。
+        </small>
+        <div className="wrap">
+          <button type="button" className="v11-danger-solid" disabled={busy} onClick={() => void confirmSlotEmpty()}>
+            {busy ? '正在清空…' : '确认清空附件回收站'}
+          </button>
+          <button type="button" disabled={busy} onClick={() => setEmptyPreview(undefined)}>取消</button>
+        </div>
+      </div>}
       {trashLoading ? <small role="status">正在读取历史旧图…</small> : trashItems.length ? (
         <ul className="v05-file-list">
           {trashItems.map(item => <li key={item.id} className="v05-file-row deleted">
@@ -463,11 +567,10 @@ export function SlotImageControl({
                   <span>删除于 {item.archivedAt ? new Date(item.archivedAt).toLocaleString('zh-CN') : '—'}</span>
                 </div>
               </div>
-              {!readOnly && <button
-                type="button"
-                disabled={busy}
-                onClick={() => void restoreImage(item)}
-              >恢复为当前{label}</button>}
+              {!readOnly && <div className="wrap">
+                <button type="button" disabled={busy} onClick={() => void restoreImage(item)}>恢复为当前{label}</button>
+                <button type="button" className="v11-danger-btn" disabled={busy} onClick={() => requestPurgeSlotItem(item)}>彻底删除</button>
+              </div>}
             </div>
           </li>)}
         </ul>
@@ -632,6 +735,8 @@ export function OwnerAttachments({
   const [descInput, setDescInput] = useState('')
   const [editing, setEditing] = useState<EditState>()
   const [savingEdit, setSavingEdit] = useState(false)
+  const [purging, setPurging] = useState(false)
+  const [emptyPreview, setEmptyPreview] = useState<AttachmentTrashPreview>()
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [lightboxItem, setLightboxItem] = useState<AttachmentRecord>()
@@ -679,6 +784,7 @@ export function OwnerAttachments({
     setError('')
     setNotice('')
     setEditing(undefined)
+    setEmptyPreview(undefined)
     if (canQuery) void loadPage(0, false)
     return () => { reqIdRef.current += 1 }
   }, [root, ownerType, scopedOwnerId, tab, capabilities?.api])
@@ -777,6 +883,7 @@ export function OwnerAttachments({
     try {
       const updated = await setAttachmentArchived(root, item.id, item.version, archived)
       if (editing?.id === item.id) setEditing(undefined)
+      setEmptyPreview(undefined)
       setNotice(archived ? `已将「${updated.filename}」移入回收站，可随时恢复。` : `已恢复附件「${updated.filename}」。`)
       await loadPage(0, false)
       onChanged?.()
@@ -797,14 +904,109 @@ export function OwnerAttachments({
     }
   }
 
+  function requestPurgeItem(item: AttachmentRecord) {
+    if (purging || readOnly) return
+    setConfirmReq({
+      title: '彻底删除附件',
+      message: `永久删除「${item.filename}」（${formatBytes(item.bytes)}）？此操作不可撤销，删除后不再计入下次单世界导出容量。`,
+      confirmLabel: '确认彻底删除',
+      cancelLabel: '取消',
+      onConfirm: () => {
+        void (async () => {
+          setPurging(true)
+          setError('')
+          setNotice('')
+          setEmptyPreview(undefined)
+          try {
+            const res = await purgeAttachment(root, item.id, item.version)
+            setNotice(`已彻底删除「${item.filename}」，释放 ${formatBytes(res.releasedBytes)}。`)
+            await loadPage(0, false)
+            onChanged?.()
+          } catch (err) {
+            const code = err instanceof RequestError ? err.code : 'REQUEST_FAILED'
+            await loadPage(0, false)
+            setError(friendlyAttachmentError(code, err instanceof Error ? err.message : '彻底删除附件失败。'))
+          } finally {
+            setPurging(false)
+          }
+        })()
+      },
+    })
+  }
+
+  async function openOwnerEmptyPreview() {
+    if (purging || readOnly) return
+    setPurging(true)
+    setError('')
+    setNotice('')
+    try {
+      const filter: AttachmentTrashFilter = { ownerType, ownerId: scopedOwnerId, role: 'attachment' }
+      const data = await previewAttachmentTrash(root, filter)
+      if (data.count === 0) {
+        setEmptyPreview(undefined)
+        await loadPage(0, false)
+        setNotice('此处附件回收站已为空。')
+      } else {
+        setEmptyPreview(data)
+      }
+    } catch (err) {
+      const code = err instanceof RequestError ? err.code : 'REQUEST_FAILED'
+      setError(friendlyAttachmentError(code, err instanceof Error ? err.message : '无法预览清空范围。'))
+    } finally {
+      setPurging(false)
+    }
+  }
+
+  async function confirmOwnerEmpty() {
+    if (!emptyPreview || purging || readOnly) return
+    setPurging(true)
+    setError('')
+    setNotice('')
+    try {
+      const filter: AttachmentTrashFilter = { ownerType, ownerId: scopedOwnerId, role: 'attachment' }
+      const res = await emptyAttachmentTrash(root, filter, emptyPreview.token)
+      setEmptyPreview(undefined)
+      setNotice(`已清空 ${res.purged} 件附件，释放 ${formatBytes(res.releasedBytes)}（下次导出不再计入）。`)
+      await loadPage(0, false)
+      onChanged?.()
+    } catch (err) {
+      const code = err instanceof RequestError ? err.code : 'REQUEST_FAILED'
+      setEmptyPreview(undefined)
+      await loadPage(0, false)
+      setError(friendlyAttachmentError(code, err instanceof Error ? err.message : '清空失败，请重新预览后再试。'))
+    } finally {
+      setPurging(false)
+    }
+  }
+
   return <section className="v05-attachments" aria-label={title}>
     <div className="v05-attachments-head">
       <h3>{title}{loaded ? ` · ${total}` : ''}</h3>
-      <div className="switch" role="group" aria-label="附件状态筛选">
-        <button type="button" aria-pressed={tab === 'active'} onClick={() => setTab('active')}>当前附件</button>
-        <button type="button" aria-pressed={tab === 'trash'} onClick={() => setTab('trash')}>回收站</button>
+      <div className="wrap">
+        {tab === 'trash' && total > 0 && !readOnly && (
+          <button type="button" className="v11-danger-btn" disabled={purging} onClick={() => void openOwnerEmptyPreview()}>
+            清空此处回收站
+          </button>
+        )}
+        <div className="switch" role="group" aria-label="附件状态筛选">
+          <button type="button" aria-pressed={tab === 'active'} onClick={() => setTab('active')}>当前附件</button>
+          <button type="button" aria-pressed={tab === 'trash'} onClick={() => setTab('trash')}>回收站</button>
+        </div>
       </div>
     </div>
+
+    {tab === 'trash' && emptyPreview && !readOnly && <div className="v11-danger-box" style={{ marginTop: 0 }} role="region" aria-label="确认清空此处附件回收站">
+      <h4>确认清空此处附件回收站</h4>
+      <p>
+        即将永久删除此位置回收站中的全部 <strong>{emptyPreview.count}</strong> 件附件，释放 <strong>{formatBytes(emptyPreview.releasedBytes)}</strong>（不可撤销；释放容量将在下次单世界导出预检中体现）。
+      </p>
+      <div className="wrap">
+        <button type="button" className="v11-danger-solid" disabled={purging} onClick={() => void confirmOwnerEmpty()}>
+          {purging ? '正在清空…' : '确认清空附件回收站'}
+        </button>
+        <button type="button" disabled={purging} onClick={() => setEmptyPreview(undefined)}>取消</button>
+      </div>
+    </div>}
 
     {!readOnly && tab === 'active' && <div className="v05-upload-bar">
       <div className="v05-upload-grid">
@@ -916,9 +1118,10 @@ export function OwnerAttachments({
                     onConfirm: () => { void toggleArchive(item, true) },
                   })}>删除</button>
                 )}
-                {isDeleted && !readOnly && (
-                  <button type="button" className="primary" onClick={() => void toggleArchive(item, false)}>恢复附件</button>
-                )}
+                {isDeleted && !readOnly && <>
+                  <button type="button" className="primary" disabled={purging} onClick={() => void toggleArchive(item, false)}>恢复附件</button>
+                  <button type="button" className="v11-danger-btn" disabled={purging} onClick={() => requestPurgeItem(item)}>彻底删除</button>
+                </>}
               </div>
             </div>
 
@@ -1015,6 +1218,8 @@ export function AttachmentsLibraryView({
   const [loadingMore, setLoadingMore] = useState(false)
   const [editing, setEditing] = useState<EditState>()
   const [savingEdit, setSavingEdit] = useState(false)
+  const [purging, setPurging] = useState(false)
+  const [emptyPreview, setEmptyPreview] = useState<{ filter: AttachmentTrashFilter; data: AttachmentTrashPreview }>()
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [lightboxItem, setLightboxItem] = useState<AttachmentRecord>()
@@ -1056,6 +1261,7 @@ export function AttachmentsLibraryView({
     setLoaded(false)
     setError('')
     setEditing(undefined)
+    setEmptyPreview(undefined)
     if (capabilities) void loadPage(0, false)
     return () => { reqIdRef.current += 1 }
   }, [root, ownerFilter, roleFilter, archivedFilter, capabilities?.api])
@@ -1131,6 +1337,7 @@ export function AttachmentsLibraryView({
     try {
       const updated = await setAttachmentArchived(root, item.id, item.version, archived)
       if (editing?.id === item.id) setEditing(undefined)
+      setEmptyPreview(undefined)
       setNotice(archived ? `已将「${updated.filename}」移入回收站。` : `已恢复「${updated.filename}」。`)
       await loadPage(0, false)
       onChanged?.()
@@ -1151,11 +1358,105 @@ export function AttachmentsLibraryView({
     }
   }
 
+  function currentTrashFilter(): AttachmentTrashFilter {
+    return {
+      ownerType: ownerFilter === 'all' ? undefined : ownerFilter,
+      role: roleFilter === 'all' ? undefined : roleFilter,
+    }
+  }
+
+  function describeTrashScope(filter: AttachmentTrashFilter): string {
+    const parts: string[] = []
+    if (filter.ownerType) parts.push(`归属：${ownerTypeLabels[filter.ownerType]}`)
+    if (filter.role) parts.push(`用途：${roleLabels[filter.role]}`)
+    return parts.length ? `当前筛选条件（${parts.join('、')}）下的全部已删除文件` : '当前世界观回收站中的全部已删除附件、头像与封面'
+  }
+
+  function requestPurgeLibraryItem(item: AttachmentRecord) {
+    if (purging || readOnly) return
+    setConfirmReq({
+      title: '彻底删除附件',
+      message: `永久删除「${item.filename}」（${formatBytes(item.bytes)}）？此操作不可撤销，删除后不再计入下次单世界导出容量。`,
+      confirmLabel: '确认彻底删除',
+      cancelLabel: '取消',
+      onConfirm: () => {
+        void (async () => {
+          setPurging(true)
+          setError('')
+          setNotice('')
+          setEmptyPreview(undefined)
+          try {
+            const res = await purgeAttachment(root, item.id, item.version)
+            setNotice(`已彻底删除「${item.filename}」，释放 ${formatBytes(res.releasedBytes)}。`)
+            await loadPage(0, false)
+            onChanged?.()
+          } catch (err) {
+            const code = err instanceof RequestError ? err.code : 'REQUEST_FAILED'
+            await loadPage(0, false)
+            setError(friendlyAttachmentError(code, err instanceof Error ? err.message : '彻底删除失败。'))
+          } finally {
+            setPurging(false)
+          }
+        })()
+      },
+    })
+  }
+
+  async function openLibraryEmptyPreview() {
+    if (purging || readOnly) return
+    const filter = currentTrashFilter()
+    setPurging(true)
+    setError('')
+    setNotice('')
+    try {
+      const data = await previewAttachmentTrash(root, filter)
+      if (data.count === 0) {
+        setEmptyPreview(undefined)
+        setNotice(`${describeTrashScope(filter)}已为空，无需清理。`)
+      } else {
+        setEmptyPreview({ filter, data })
+      }
+    } catch (err) {
+      const code = err instanceof RequestError ? err.code : 'REQUEST_FAILED'
+      setError(friendlyAttachmentError(code, err instanceof Error ? err.message : '无法获取清空预览。'))
+    } finally {
+      setPurging(false)
+    }
+  }
+
+  async function confirmLibraryEmpty() {
+    if (!emptyPreview || purging || readOnly) return
+    setPurging(true)
+    setError('')
+    setNotice('')
+    try {
+      const res = await emptyAttachmentTrash(root, emptyPreview.filter, emptyPreview.data.token)
+      setEmptyPreview(undefined)
+      setNotice(`已彻底清理 ${res.purged} 件文件，释放 ${formatBytes(res.releasedBytes)}（下次导出预检将扣除该部分体积）。`)
+      await loadPage(0, false)
+      onChanged?.()
+    } catch (err) {
+      const code = err instanceof RequestError ? err.code : 'REQUEST_FAILED'
+      setEmptyPreview(undefined)
+      await loadPage(0, false)
+      setError(friendlyAttachmentError(code, err instanceof Error ? err.message : '清空附件回收站失败，请重新预览后再试。'))
+    } finally {
+      setPurging(false)
+    }
+  }
+
   return <div className="v03-shell">
     <section className="v05-attachments" style={{ marginTop: 0 }} aria-label="附件筛选与管理">
       <div className="v05-attachments-head">
         <h2>全部附件与媒体{loaded ? ` · ${total}` : ''}</h2>
-        <button type="button" className="quiet" onClick={() => void loadPage(0, false)}>刷新列表</button>
+        <div className="wrap">
+          {!readOnly && (archivedFilter === 'true' || archivedFilter === 'all') && (
+            <button type="button" className="v11-danger-btn" disabled={purging} onClick={() => void openLibraryEmptyPreview()}>
+              {ownerFilter === 'all' && roleFilter === 'all' ? '清空附件回收站' : '清空当前筛选回收站'}
+            </button>
+          )}
+          <button type="button" className="quiet" onClick={() => void loadPage(0, false)}>刷新列表</button>
+        </div>
       </div>
       <div className="v05-filter-grid">
         <label>归属类型
@@ -1182,6 +1483,21 @@ export function AttachmentsLibraryView({
           </select>
         </label>
       </div>
+
+      {emptyPreview && !readOnly && <div className="v11-danger-box" style={{ marginTop: 0 }} role="region" aria-label="确认清空附件回收站">
+        <h4>确认清空附件回收站</h4>
+        <p>
+          清理范围：{describeTrashScope(emptyPreview.filter)}。
+          共将永久删除 <strong>{emptyPreview.data.count}</strong> 件文件（包含所有分页中的匹配项），预计释放 <strong>{formatBytes(emptyPreview.data.releasedBytes)}</strong>。
+          此操作不可撤销；清理后不再计入下次单世界导出容量（SQLite 将复用空闲页，可通过首页导出预检核对最新容量）。
+        </p>
+        <div className="wrap">
+          <button type="button" className="v11-danger-solid" disabled={purging} onClick={() => void confirmLibraryEmpty()}>
+            {purging ? '正在清空…' : '确认清空附件回收站'}
+          </button>
+          <button type="button" disabled={purging} onClick={() => setEmptyPreview(undefined)}>取消</button>
+        </div>
+      </div>}
 
       {notice && <div className="v05-slot-notice" role="status">
         <span>{notice}</span>
@@ -1255,9 +1571,10 @@ export function AttachmentsLibraryView({
                       onConfirm: () => { void toggleArchive(item, true) },
                     })}>删除</button>
                   )}
-                  {isDeleted && !readOnly && (
-                    <button type="button" className="primary" onClick={() => void toggleArchive(item, false)}>恢复</button>
-                  )}
+                  {isDeleted && !readOnly && <>
+                    <button type="button" className="primary" disabled={purging} onClick={() => void toggleArchive(item, false)}>恢复</button>
+                    <button type="button" className="v11-danger-btn" disabled={purging} onClick={() => requestPurgeLibraryItem(item)}>彻底删除</button>
+                  </>}
                 </div>
               </div>
 
@@ -1308,6 +1625,7 @@ export function AttachmentsLibraryView({
       readOnly={readOnly}
       pro={pro}
       onChanged={() => {
+        setEmptyPreview(undefined)
         void loadPage(0, false)
         onChanged?.()
       }}

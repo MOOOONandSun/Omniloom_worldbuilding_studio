@@ -8,10 +8,13 @@ import { CalendarDateInput, defaultPrecision } from '../time/date-input'
 import { RemoteStatus, timeText, useRemote } from '../history/common'
 import { readImageAsBase64 } from './types'
 import type { MapDetail, MapLayer, MapMarker, WorldMap } from './types'
+import { SingleTrashPurgeDialog } from '../v11/trash-panel'
+import type { SinglePurgeTarget } from '../v11/trash-panel'
 import './v03.css'
+import '../v11/v11.css'
 
 export function MapsView({
-  root, branchId, branchName, overview, calendar, pro, readOnly, initialMapId, onOpenEntity, onActiveMapChange, run,
+  root, branchId, branchName, overview, calendar, pro, readOnly, initialMapId, onOpenEntity, onOpenWorldTrash, onActiveMapChange, run,
 }: {
   root: string
   branchId: string
@@ -22,6 +25,7 @@ export function MapsView({
   readOnly: boolean
   initialMapId?: string
   onOpenEntity: (id: string) => void
+  onOpenWorldTrash?: () => void
   onActiveMapChange?: (id?: string) => void
   run: Run
 }) {
@@ -35,6 +39,7 @@ export function MapsView({
   const [activeLayerId, setActiveLayerId] = useState('')
   const [selectedMarkerId, setSelectedMarkerId] = useState('')
   const [confirmReq, setConfirmReq] = useState<ConfirmRequest>()
+  const [purgeTarget, setPurgeTarget] = useState<SinglePurgeTarget>()
 
   // New map form
   const [creatingMap, setCreatingMap] = useState(false)
@@ -334,6 +339,11 @@ export function MapsView({
             {!readOnly && <button type="button" className="quiet" onClick={() => toggleMapDeleted(mapDetail, !mapDetail.archivedAt)}>
               {mapDetail.archivedAt ? '恢复地图' : '删除地图'}
             </button>}
+            {!readOnly && mapDetail.archivedAt && (
+              <button type="button" className="v11-danger-btn" onClick={() => setPurgeTarget({ kind: 'map', id: mapDetail.id, title: mapDetail.name })}>
+                彻底删除地图
+              </button>
+            )}
           </div>
         </div>
 
@@ -418,6 +428,11 @@ export function MapsView({
                 {!readOnly && !mapDetail.archivedAt && <button type="button" className="quiet" onClick={() => toggleMarkerDeleted(selectedPair.marker, !selectedPair.marker.archivedAt)}>
                   {selectedPair.marker.archivedAt ? '恢复' : '删除'}
                 </button>}
+                {!readOnly && !mapDetail.archivedAt && selectedPair.marker.archivedAt && (
+                  <button type="button" className="v11-danger-btn" onClick={() => setPurgeTarget({ kind: 'marker', id: selectedPair.marker.id, title: selectedPair.marker.label })}>
+                    彻底删除
+                  </button>
+                )}
               </div>
             </div>
             {selectedPair.marker.note && <p style={{ margin: 0 }}>{selectedPair.marker.note}</p>}
@@ -442,6 +457,11 @@ export function MapsView({
                     {!readOnly && !mapDetail.archivedAt && <button type="button" className="quiet" onClick={() => toggleLayerDeleted(layer, !layer.archivedAt)}>
                       {layer.archivedAt ? '恢复' : '删除'}
                     </button>}
+                    {!readOnly && !mapDetail.archivedAt && layer.archivedAt && (
+                      <button type="button" className="v11-danger-btn" onClick={() => setPurgeTarget({ kind: 'layer', id: layer.id, title: layer.name })}>
+                        彻底删除
+                      </button>
+                    )}
                   </div>
                 </div>
                 <small>{layer.imageMime ? '已附本地底图' : '无底图（网格）'} · {layer.markers.length} 个标记 · {formatRange(layer.fromTick, layer.toTick)}</small>
@@ -527,5 +547,18 @@ export function MapsView({
       </div>
     </>}
     <ConfirmDialog request={confirmReq} onClose={() => setConfirmReq(undefined)} />
+    <SingleTrashPurgeDialog
+      root={root}
+      target={purgeTarget}
+      pro={pro}
+      onClose={() => setPurgeTarget(undefined)}
+      onOpenWorldTrash={onOpenWorldTrash}
+      onPurged={(_res, purgedIds) => {
+        if (purgedIds.has(selectedMapId)) setSelectedMapId('')
+        if (purgedIds.has(activeLayerId)) setActiveLayerId('')
+        if (purgedIds.has(selectedMarkerId)) setSelectedMarkerId('')
+        setRefreshKey(k => k + 1)
+      }}
+    />
   </section>
 }

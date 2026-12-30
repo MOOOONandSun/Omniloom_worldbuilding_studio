@@ -53,6 +53,7 @@ export interface RuleVersionDetail {
   program: Program
   variables: string[]
   createdAt: string
+  ruleSetVersion?: number
 }
 
 export interface RuleSetSummary {
@@ -60,6 +61,7 @@ export interface RuleSetSummary {
   name: string
   summary: string
   createdAt: string
+  version: number
   latestVersion: number
 }
 
@@ -68,7 +70,22 @@ export interface RuleSetCreateResult {
   name: string
   summary: string
   createdAt: string
+  version: number
   latest: RuleVersionDetail
+}
+
+export interface RuleSetPatchResult {
+  id: string
+  name: string
+  summary: string
+  createdAt: string
+  version: number
+}
+
+export interface RuleSetDeleteResult {
+  id: string
+  deleted: boolean
+  counts: { versions: number }
 }
 
 export interface RuleSetDetail {
@@ -76,6 +93,7 @@ export interface RuleSetDetail {
   name: string
   summary: string
   createdAt: string
+  version: number
   items: RuleVersionSummary[]
   nextOffset: number | null
 }
@@ -100,10 +118,24 @@ export interface ExperimentSummary {
   startTick: number
   stepTicks: number
   createdAt: string
+  version: number
+  archivedAt: string | null
 }
 
 export interface ExperimentDetail extends ExperimentSummary {
   bindings: ExperimentBinding[]
+}
+
+export interface ExperimentDeleteResult {
+  id: string
+  deleted: boolean
+  counts: { runs: number; bindings: number }
+}
+
+export interface RunDeleteResult {
+  id: string
+  deleted: boolean
+  experimentVersion: number
 }
 
 export type RunState = 'pending' | 'accepted' | 'discarded'
@@ -133,6 +165,7 @@ export interface RunDetail extends RunOverview {
   program: Program
   trace: Trace
   receipt: RunReceipt | null
+  experimentVersion?: number
 }
 
 export interface ReproduceResult {
@@ -146,6 +179,8 @@ export interface ReproduceResult {
 export type ApprovalBlockerCode =
   | 'RUN_CLOSED'
   | 'PROJECT_ARCHIVED'
+  | 'EXPERIMENT_ARCHIVED'
+  | 'BRANCH_ARCHIVED'
   | 'BASELINE_CHANGED'
   | 'FIELD_UNAVAILABLE'
   | 'FUTURE_FACT_CONFLICT'
@@ -187,6 +222,7 @@ export interface ApprovalReview {
 export interface AcceptResult extends RunReceipt {
   runId: string
   state: 'accepted'
+  experimentVersion?: number
 }
 
 export const runStateLabels: Record<RunState, string> = {
@@ -204,6 +240,8 @@ export const engineModeLabels: Record<ExecutionConfig['mode'], string> = {
 export const blockerLabels: Record<ApprovalBlockerCode, string> = {
   RUN_CLOSED: '本次运行已审批或已放弃',
   PROJECT_ARCHIVED: '当前世界观已移入回收站，恢复后才能采纳',
+  EXPERIMENT_ARCHIVED: '当前实验已移入回收站，请先恢复实验再重新查看差异',
+  BRANCH_ARCHIVED: '实验所属世界线已移入回收站，请先恢复对应世界线再重新查看差异',
   BASELINE_CHANGED: '起点的初始事实已被更正或不再唯一，请基于最新历史新建实验',
   FIELD_UNAVAILABLE: '绑定属性已不可用、组件已解绑或目标资料已删除',
   FUTURE_FACT_CONFLICT: '推演时段与作者已有后续安排重叠或超出原事实边界，已拦截保护原历史',

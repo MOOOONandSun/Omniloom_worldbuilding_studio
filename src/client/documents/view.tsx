@@ -12,6 +12,9 @@ import { formatErrorMessage, request, RequestError } from '../api'
 import type { Run } from '../main'
 import { OwnerAttachments } from '../v05/attachments'
 import type { V05Capabilities } from '../v05/types'
+import { SingleTrashPurgeDialog } from '../v11/trash-panel'
+import type { SinglePurgeTarget } from '../v11/trash-panel'
+import '../v11/v11.css'
 
 export interface DocumentDraft {
   base?: DocumentDetail
@@ -54,13 +57,14 @@ interface Props {
   draft?: DocumentDraft
   setDraft: (draft?: DocumentDraft) => void
   openEntity: (id: string) => void
+  onOpenWorldTrash?: () => void
   run: Run
   navigation?: Ref<DocumentsNavigation>
   onActiveDocChange?: (id?: string) => void
 }
 
 export function DocumentsView({
-  active, pro, readOnly, projectId, root, branchRoot, v05Capabilities, attachmentsRefreshToken, entities, overview, calendar, timeSelection, onTimeSelection, draft, setDraft, openEntity, run, navigation, onActiveDocChange,
+  active, pro, readOnly, projectId, root, branchRoot, v05Capabilities, attachmentsRefreshToken, entities, overview, calendar, timeSelection, onTimeSelection, draft, setDraft, openEntity, onOpenWorldTrash, run, navigation, onActiveDocChange,
 }: Props) {
   const url = root + '/documents'
   const refRoot = branchRoot ?? root
@@ -72,6 +76,7 @@ export function DocumentsView({
   const [entityChoice, chooseEntity] = useState('')
   const [previewMode, setPreviewMode] = useState(false)
   const [confirmReq, setConfirmReq] = useState<ConfirmRequest>()
+  const [purgeTarget, setPurgeTarget] = useState<SinglePurgeTarget>()
   const titleField = useRef<HTMLInputElement>(null)
   const bodyField = useRef<HTMLTextAreaElement>(null)
   const draftRef = useRef(draft)
@@ -239,6 +244,10 @@ export function DocumentsView({
     </ul>}
     {!!deletedDocs.length && <details className="archived-worlds trash-section">
       <summary>回收站 · 已删除文档（{deletedDocs.length}）</summary>
+      {!readOnly && onOpenWorldTrash && <div className="v11-trash-head-bar">
+        <small>可逐篇彻底删除，或前往世界回收站统一清空。</small>
+        <button type="button" className="quiet" onClick={onOpenWorldTrash}>前往世界回收站清空 →</button>
+      </div>}
       {deletedDocs.map(row => <div className="project-row archived" key={row.id}>
         <div className="archived-info">
           <b>{row.title}</b>
@@ -248,6 +257,7 @@ export function DocumentsView({
         <div className="wrap archived-actions">
           <button type="button" onClick={() => edit(row.id)}>查看</button>
           {!readOnly && <button type="button" className="primary" onClick={() => setDocDeleted(row.id, false)}>恢复</button>}
+          {!readOnly && <button type="button" className="v11-danger-btn" onClick={() => setPurgeTarget({ kind: 'document', id: row.id, title: row.title })}>彻底删除</button>}
         </div>
       </div>)}
     </details>}
@@ -259,7 +269,10 @@ export function DocumentsView({
       </div>
       {draft.base?.archivedAt && <div className="warning wrap between" role="status">
         <span>此文档已移入回收站，当前处于只读模式。恢复后可继续编辑。</span>
-        {!readOnly && <button type="button" className="primary" onClick={() => setDocDeleted(draft.base!.id, false)}>恢复文档</button>}
+        {!readOnly && <div className="wrap">
+          <button type="button" className="primary" onClick={() => setDocDeleted(draft.base!.id, false)}>恢复文档</button>
+          <button type="button" className="v11-danger-btn" onClick={() => setPurgeTarget({ kind: 'document', id: draft.base!.id, title: draft.base!.title })}>彻底删除</button>
+        </div>}
       </div>}
       {draft.changed && <div className="warning" role="alert">
         <p>已有更新的保存版本。可先复制草稿内容，再重新载入。</p>
@@ -379,5 +392,19 @@ export function DocumentsView({
       />}
     </>}
     <ConfirmDialog request={confirmReq} onClose={() => setConfirmReq(undefined)} />
+    <SingleTrashPurgeDialog
+      root={root}
+      target={purgeTarget}
+      pro={pro}
+      onClose={() => setPurgeTarget(undefined)}
+      onOpenWorldTrash={onOpenWorldTrash}
+      onPurged={(_res, purgedIds) => {
+        if (draftRef.current?.base?.id && purgedIds.has(draftRef.current.base.id)) {
+          setDraft(undefined)
+          onActiveDocChange?.(undefined)
+        }
+        setSearch(previous => ({ ...previous }))
+      }}
+    />
   </section>
 }

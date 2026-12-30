@@ -14,6 +14,9 @@ import { OwnerAttachments } from '../v05/attachments'
 import type { V05Capabilities } from '../v05/types'
 import { CalendarDateInput, defaultPrecision, formatEventTime } from '../time/date-input'
 import { statusLabels } from '../time/editor'
+import { SingleTrashPurgeDialog } from '../v11/trash-panel'
+import type { SinglePurgeTarget } from '../v11/trash-panel'
+import '../v11/v11.css'
 
 type BaseFields = Omit<EventInput, 'startTick' | 'endTick' | 'startPrecision' | 'endPrecision'>
 type Form = BaseFields & {
@@ -109,6 +112,7 @@ interface Props {
   draft?: EventDraft
   setDraft: (draft?: EventDraft) => void
   openEntity: (id: string) => void
+  onOpenWorldTrash?: () => void
   run: Run
   navigation?: Ref<EventsNavigation>
   onActiveEventChange?: (id?: string) => void
@@ -118,7 +122,7 @@ interface Props {
 
 export function EventsView({
   active, pro, readOnly, projectId, root, branchRoot, v05Capabilities, attachmentsRefreshToken, calendar, calendars, onSelectCalendar, onOpenCalendarPanel, onOpenTimeline, overview,
-  entities, draft, setDraft, openEntity, run, navigation, onActiveEventChange, onSaved, onOverviewRefresh,
+  entities, draft, setDraft, openEntity, onOpenWorldTrash, run, navigation, onActiveEventChange, onSaved, onOverviewRefresh,
 }: Props) {
   const scopedRoot = branchRoot ?? root
   const url = scopedRoot + '/events'
@@ -127,6 +131,7 @@ export function EventsView({
   const [refresh, setRefresh] = useState(0)
   const [participant, setParticipant] = useState('')
   const [confirmReq, setConfirmReq] = useState<ConfirmRequest>()
+  const [purgeTarget, setPurgeTarget] = useState<SinglePurgeTarget>()
   const title = useRef<HTMLInputElement>(null)
   const draftRef = useRef(draft)
   draftRef.current = draft
@@ -282,6 +287,10 @@ export function EventsView({
     </ul>}
     {!!deletedEvents.length && <details className="archived-worlds trash-section">
       <summary>回收站 · 已删除事件（{deletedEvents.length}）</summary>
+      {!readOnly && onOpenWorldTrash && <div className="v11-trash-head-bar">
+        <small>未被历法锚点、事件效果或采纳收据引用的事件可彻底删除，或前往世界回收站统一清空。</small>
+        <button type="button" className="quiet" onClick={onOpenWorldTrash}>前往世界回收站清空 →</button>
+      </div>}
       {deletedEvents.map(row => <div className="project-row archived" key={row.id}>
         <div className="archived-info">
           <b>{row.title}</b>
@@ -291,6 +300,7 @@ export function EventsView({
         <div className="wrap archived-actions">
           <button type="button" onClick={() => open(row.id)}>查看</button>
           {!readOnly && <button type="button" className="primary" onClick={() => setEventDeleted(row.id, false)}>恢复</button>}
+          {!readOnly && <button type="button" className="v11-danger-btn" onClick={() => setPurgeTarget({ kind: 'event', id: row.id, title: row.title })}>彻底删除</button>}
         </div>
       </div>)}
     </details>}
@@ -299,7 +309,10 @@ export function EventsView({
       <h2>{draft.base ? (eventReadOnly ? '查看事件' : '事件详情') : '新建事件'}</h2>
       {draft.base?.archivedAt && <div className="warning wrap between" role="status">
         <span>此事件已移入回收站，当前处于只读模式。恢复后可继续编辑。</span>
-        {!readOnly && <button type="button" className="primary" onClick={() => setEventDeleted(draft.base!.id, false)}>恢复事件</button>}
+        {!readOnly && <div className="wrap">
+          <button type="button" className="primary" onClick={() => setEventDeleted(draft.base!.id, false)}>恢复事件</button>
+          <button type="button" className="v11-danger-btn" onClick={() => setPurgeTarget({ kind: 'event', id: draft.base!.id, title: draft.base!.title })}>彻底删除</button>
+        </div>}
       </div>}
       {draft.stale && <div className="warning" role="alert">
         <p>已有更新的保存版本。可先复制草稿内容，再重新载入。</p>
@@ -464,5 +477,20 @@ export function EventsView({
       />}
     </>}
     <ConfirmDialog request={confirmReq} onClose={() => setConfirmReq(undefined)} />
+    <SingleTrashPurgeDialog
+      root={root}
+      target={purgeTarget}
+      pro={pro}
+      onClose={() => setPurgeTarget(undefined)}
+      onOpenWorldTrash={onOpenWorldTrash}
+      onPurged={(_res, purgedIds) => {
+        if (draftRef.current?.base?.id && purgedIds.has(draftRef.current.base.id)) {
+          setDraft(undefined)
+          onActiveEventChange?.(undefined)
+        }
+        setRefresh(value => value + 1)
+        onSaved?.()
+      }}
+    />
   </section>
 }

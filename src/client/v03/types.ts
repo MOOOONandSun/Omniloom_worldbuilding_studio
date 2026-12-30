@@ -60,6 +60,8 @@ export interface WorldlineBranch {
   id: string
   name: string
   isMain: boolean
+  version: number
+  archivedAt: string | null
   parentId: string | null
   forkTick: number | null
   basisRevision: number | null
@@ -77,6 +79,7 @@ export interface HistoricalSnapshot {
   tick: number
   revision: number
   capturedAt: string
+  version: number
 }
 
 export interface SnapshotDetail extends HistoricalSnapshot {
@@ -302,6 +305,9 @@ export const dependencyCountLabels: Record<string, string> = {
   documents: '自由文档引用',
   scenes: '小说场景引用',
   experiments: '推演实验',
+  realms: '内部世界',
+  branches: '世界线',
+  runs: '推演运行',
 }
 
 export function fieldLabel(field: Pick<FieldDefinition, 'key' | 'displayName'>): string {

@@ -16,10 +16,12 @@ import {
   blockerLabels, engineModeLabels, formatScalar, mergePagedItems, runStateLabels,
 } from './types'
 import type {
-  AcceptResult, ApprovalReview, BuiltinTemplate, ExperimentDetail, ExperimentSummary,
-  PageResult, ReproduceResult, RuleSetDetail, RuleSetSummary, RuleVersionSummary, RunDetail, RunOverview, V04Capabilities,
+  AcceptResult, ApprovalReview, BuiltinTemplate, ExperimentDeleteResult, ExperimentDetail, ExperimentSummary,
+  PageResult, ReproduceResult, RuleSetDetail, RuleSetSummary, RuleVersionSummary, RunDeleteResult, RunDetail, RunOverview, V04Capabilities,
 } from './types'
+import { extractErrorCounts, formatErrorWithCounts } from '../v11/types'
 import './v04.css'
+import '../v11/v11.css'
 
 type TopTab = 'sandbox' | 'rules'
 
@@ -155,7 +157,7 @@ function NumericTrajectoryChart({
 }
 
 export function SimulationView({
-  root, capabilities, capabilitiesReady = true, branches, activeBranchId, overview, calendar, pro, readOnly,
+  root, capabilities, capabilitiesReady = true, branches, allBranches, activeBranchId, overview, calendar, pro, readOnly,
   initialExperimentId, onOpenEntity, onOpenEvent, onActiveExperimentChange, onDirtyChange, onWorldMutated, run,
 }: {
   root: string
@@ -163,6 +165,7 @@ export function SimulationView({
   capabilitiesReady?: boolean
   publicMode?: boolean
   branches: WorldlineBranch[]
+  allBranches?: WorldlineBranch[]
   activeBranchId: string
   overview: ProjectOverview
   calendar: WorldCalendar
@@ -193,6 +196,7 @@ export function SimulationView({
     root={root}
     capabilities={capabilities}
     branches={branches}
+    allBranches={allBranches}
     activeBranchId={activeBranchId}
     overview={overview}
     calendar={calendar}
@@ -209,12 +213,13 @@ export function SimulationView({
 }
 
 function SimulationWorkbench({
-  root, capabilities, branches, activeBranchId, overview, calendar, pro, readOnly,
+  root, capabilities, branches, allBranches, activeBranchId, overview, calendar, pro, readOnly,
   initialExperimentId, onOpenEntity, onOpenEvent, onActiveExperimentChange, onDirtyChange, onWorldMutated, run,
 }: {
   root: string
   capabilities: V04Capabilities
   branches: WorldlineBranch[]
+  allBranches?: WorldlineBranch[]
   activeBranchId: string
   overview: ProjectOverview
   calendar: WorldCalendar
@@ -231,12 +236,15 @@ function SimulationWorkbench({
   const [tab, setTab] = useState<TopTab>('sandbox')
   const [refreshKey, setRefreshKey] = useState(0)
   const [branchFilter, setBranchFilter] = useState<'all' | 'active'>('all')
+  const [showTrash, setShowTrash] = useState(false)
   const [expItems, setExpItems] = useState<ExperimentSummary[]>([])
   const [expNextOffset, setExpNextOffset] = useState<number | null>(null)
   const [expLoaded, setExpLoaded] = useState(false)
   const [expError, setExpError] = useState('')
   const [selectedExpId, setSelectedExpId] = useState(initialExperimentId ?? '')
   const [selectedRunId, setSelectedRunId] = useState('')
+  const [editExp, setEditExp] = useState<{ id: string; version: number; title: string; note: string }>()
+  const [expActionError, setExpActionError] = useState('')
   const [confirmReq, setConfirmReq] = useState<ConfirmRequest>()
 
   // Shared metadata
@@ -304,6 +312,7 @@ function SimulationWorkbench({
   const [reviewRefresh, setReviewRefresh] = useState(0)
 
   const formDirty = (creatingExp && (!!expTitle.trim() || !!expNote.trim() || expBindings.length > 0))
+    || !!editExp
     || (runOpen && (manualEdits.length > 0 || manualEvents.length > 0 || (ruleSource === 'inline' && inlineProgram.rules.length > 0)))
 
   useEffect(() => {
@@ -335,6 +344,7 @@ function SimulationWorkbench({
     setExpError('')
     const q = new URLSearchParams({ limit: '25', offset: '0' })
     if (branchFilter === 'active') q.set('branchId', activeBranchId)
+    if (showTrash) q.set('includeDeleted', '1')
     request<PageResult<ExperimentSummary>>(`${root}/v04/experiments?${q}`).then(
       page => {
         if (reqId !== expReqRef.current) return
@@ -348,7 +358,7 @@ function SimulationWorkbench({
         setExpLoaded(true)
       },
     )
-  }, [root, branchFilter, activeBranchId, refreshKey])
+  }, [root, branchFilter, activeBranchId, showTrash, refreshKey])
 
   function loadMoreExperiments() {
     if (expNextOffset === null) return
@@ -357,6 +367,7 @@ function SimulationWorkbench({
     run(async () => {
       const q = new URLSearchParams({ limit: '25', offset: String(offset) })
       if (branchFilter === 'active') q.set('branchId', activeBranchId)
+      if (showTrash) q.set('includeDeleted', '1')
       const page = await request<PageResult<ExperimentSummary>>(`${root}/v04/experiments?${q}`)
       if (reqId !== expReqRef.current) return
       setExpItems(prev => mergePagedItems(prev, page.items, true))
@@ -375,6 +386,13 @@ function SimulationWorkbench({
     refreshKey,
   )
   const expDetail = expDetailRemote.value
+
+  useEffect(() => {
+    if (!expDetail) return
+    setEditExp(prev => prev && prev.id === expDetail.id && prev.version !== expDetail.version
+      ? { ...prev, version: expDetail.version }
+      : prev)
+  }, [expDetail?.id, expDetail?.version])
 
   // Paginated runs for active experiment (V0.4 nextOffset protocol)
   const [runs, setRuns] = useState<RunOverview[]>([])
@@ -466,10 +484,15 @@ function SimulationWorkbench({
     : (savedVerItems[0]?.id ?? '')
 
   useEffect(() => { setRepro(undefined) }, [effectiveRunId, effectiveExpId])
+  useEffect(() => { setEditExp(undefined); setExpActionError('') }, [effectiveExpId])
 
   const activeEntities = useMemo(() => overview.entities.filter(e => !e.archivedAt), [overview.entities])
   const unitShortcuts = useMemo(() => calendarUnitTicks(calendar), [calendar])
-  const branchName = (id: string) => branches.find(b => b.id === id)?.name ?? '未知世界线'
+  const branchName = (id: string) => {
+    const found = (allBranches ?? branches).find(b => b.id === id)
+    if (!found) return '未知世界线'
+    return found.archivedAt ? `${found.name}（已删除）` : found.name
+  }
 
   function eligibleFieldsForEntity(entityId: string) {
     const ent = overview.entities.find(e => e.id === entityId)
@@ -654,7 +677,7 @@ function SimulationWorkbench({
   }
 
   function confirmDiscard() {
-    if (readOnly || !expDetail || !activeRun || activeRun.state !== 'pending') return
+    if (readOnly || !expDetail || expDetail.archivedAt || !activeRun || activeRun.state !== 'pending') return
     setConfirmReq({
       title: '放弃本次推演运行',
       message: '放弃后不会向世界线写入任何事实或事件，运行记录仍会保留以供复算查阅。确认放弃吗？',
@@ -665,6 +688,127 @@ function SimulationWorkbench({
         setRefreshKey(k => k + 1)
         setReviewRefresh(n => n + 1)
       }, '已放弃本次运行，世界历史未作改动'),
+    })
+  }
+
+  function saveExperimentEdit() {
+    if (readOnly || !editExp || !editExp.title.trim()) return
+    setExpActionError('')
+    run(async () => {
+      try {
+        await request<ExperimentDetail>(`${root}/v04/experiments/${editExp.id}`, 'PATCH', {
+          title: editExp.title.trim(),
+          note: editExp.note.trim(),
+          expectedVersion: editExp.version,
+        })
+        setEditExp(undefined)
+        setRefreshKey(k => k + 1)
+      } catch (err) {
+        if (err instanceof RequestError && err.code === 'SIM_EXPERIMENT_CHANGED') {
+          try {
+            const latest = await request<ExperimentDetail>(`${root}/v04/experiments/${editExp.id}`)
+            setEditExp(prev => prev && prev.id === latest.id ? { ...prev, version: latest.version } : prev)
+            setExpActionError(`该实验已在其他页面更新（最新名称「${latest.title}」）。已保留你的草稿并同步最新版本号，核对后可再次点击「保存修改」覆盖保存。`)
+          } catch {
+            setExpActionError('该实验已在其他页面更新，请刷新后核对最新版本。')
+          }
+          setRefreshKey(k => k + 1)
+          throw new RequestError('REVIEW_ENTRY', '实验版本已变更')
+        }
+        throw err
+      }
+    }, '实验名称与备注已更新')
+  }
+
+  function toggleExperimentArchived(target: ExperimentDetail, archived: boolean) {
+    if (readOnly) return
+    const execute = () => run(async () => {
+      setExpActionError('')
+      try {
+        await request<ExperimentDetail>(`${root}/v04/experiments/${target.id}/archive`, 'PATCH', {
+          archived,
+          expectedVersion: target.version,
+        })
+        setEditExp(undefined)
+        setRunOpen(false)
+        setRefreshKey(k => k + 1)
+        setReviewRefresh(n => n + 1)
+      } catch (err) {
+        if (err instanceof RequestError && err.code === 'SIM_EXPERIMENT_CHANGED') {
+          setRefreshKey(k => k + 1)
+          setExpActionError('实验内容已变化，已刷新最新版本，请重新核对后再操作。')
+          throw new RequestError('REVIEW_ENTRY', '实验版本已变更')
+        }
+        throw err
+      }
+    }, archived ? '实验已移入回收站，仍可随时查看收据或恢复' : '实验已恢复')
+
+    if (archived) {
+      setConfirmReq({
+        title: '将推演实验移入回收站',
+        message: `将「${target.title}」移入回收站？实验记录、已采纳收据和复算校验都会完整保留，可随时恢复。`,
+        confirmLabel: '确认移入回收站',
+        cancelLabel: '取消',
+        onConfirm: execute,
+      })
+    } else {
+      execute()
+    }
+  }
+
+  function confirmDeleteExperiment(target: ExperimentDetail) {
+    if (readOnly) return
+    setConfirmReq({
+      title: '彻底删除推演实验',
+      message: `永久删除推演实验「${target.title}」？将一并删除该实验的变量绑定与全部未采纳运行记录（并解除对绑定属性的实验锁定），不可撤销。含已采纳运行的实验会受到保护。`,
+      confirmLabel: '确认彻底删除',
+      cancelLabel: '取消',
+      onConfirm: () => run(async () => {
+        setExpActionError('')
+        try {
+          const q = new URLSearchParams({ expectedVersion: String(target.version) })
+          await request<ExperimentDeleteResult>(`${root}/v04/experiments/${target.id}?${q}`, 'DELETE')
+          setEditExp(undefined)
+          setRunOpen(false)
+          setSelectedExpId('')
+          setSelectedRunId('')
+          setRefreshKey(k => k + 1)
+          setExpActionError('')
+        } catch (err) {
+          if (err instanceof RequestError && err.code === 'AUTH_REQUIRED') throw err
+          if (err instanceof RequestError && err.code === 'SIM_EXPERIMENT_HAS_ACCEPTED_RUNS') {
+            const counts = extractErrorCounts(err)
+            const acceptedCount = counts?.acceptedRuns
+            setExpActionError(
+              `此实验包含 ${acceptedCount ?? ''} 条已采纳运行，不能彻底删除，以保留正史采纳收据追溯。你可以改用「移入回收站」将其隐藏。`.replace('  ', ' '),
+            )
+            throw new RequestError('REVIEW_ENTRY', '实验受已采纳运行保护')
+          }
+          if (err instanceof RequestError && err.code === 'SIM_EXPERIMENT_CHANGED') {
+            setRefreshKey(k => k + 1)
+            setExpActionError('实验或运行记录已在其他页面更新，原删除确认已失效，请重新核对后再决定是否删除。')
+            throw new RequestError('REVIEW_ENTRY', '实验版本已变更')
+          }
+          throw new Error(formatErrorWithCounts(err, pro, '删除实验失败，请刷新后核对。'))
+        }
+      }, '已彻底删除推演实验及其变量绑定'),
+    })
+  }
+
+  function confirmDeleteRun(targetExp: ExperimentDetail, targetRun: RunDetail) {
+    if (readOnly || targetExp.archivedAt || targetRun.state === 'accepted') return
+    setConfirmReq({
+      title: '彻底删除推演运行',
+      message: `永久删除这条${runStateLabels[targetRun.state]}的推演运行记录？删除后不可恢复，不影响世界线历史。`,
+      confirmLabel: '确认删除运行',
+      cancelLabel: '取消',
+      onConfirm: () => run(async () => {
+        setExpActionError('')
+        await request<RunDeleteResult>(`${root}/v04/experiments/${targetExp.id}/runs/${targetRun.id}`, 'DELETE')
+        setSelectedRunId('')
+        setRefreshKey(k => k + 1)
+        setReviewRefresh(n => n + 1)
+      }, '已彻底删除该推演运行记录'),
     })
   }
 
@@ -707,11 +851,16 @@ function SimulationWorkbench({
             <button type="button" aria-pressed={branchFilter === 'all'} onClick={() => setBranchFilter('all')}>全部世界线</button>
             <button type="button" aria-pressed={branchFilter === 'active'} onClick={() => setBranchFilter('active')}>仅当前线（{branchName(activeBranchId)}）</button>
           </div>
-          {!readOnly && (
-            <button type="button" className="primary" onClick={() => setCreatingExp(v => !v)}>
-              {creatingExp ? '收起新建' : '＋ 新建推演实验'}
+          <div className="wrap">
+            <button type="button" aria-pressed={showTrash} onClick={() => setShowTrash(v => !v)}>
+              {showTrash ? '隐藏回收站实验' : '查看回收站实验'}
             </button>
-          )}
+            {!readOnly && (
+              <button type="button" className="primary" onClick={() => setCreatingExp(v => !v)}>
+                {creatingExp ? '收起新建' : '＋ 新建推演实验'}
+              </button>
+            )}
+          </div>
         </div>
 
         {creatingExp && !readOnly && <div className="v03-card-alt" aria-label="创建推演实验">
@@ -876,7 +1025,7 @@ function SimulationWorkbench({
           {!expLoaded ? <p role="status">正在读取…</p> : expItems.length ? <>
             <ul className="v03-list">
               {expItems.map(item => (
-                <li key={item.id} className={'v03-item' + (effectiveExpId === item.id ? ' selected' : '')}>
+                <li key={item.id} className={'v03-item' + (effectiveExpId === item.id ? ' selected' : '') + (item.archivedAt ? ' deleted' : '')}>
                   <button
                     type="button"
                     className="quiet"
@@ -888,6 +1037,7 @@ function SimulationWorkbench({
                   <div className="wrap">
                     <span className="v03-pill accent">{branchName(item.branchId)}</span>
                     <span className="v03-pill">步长 {item.stepTicks}</span>
+                    {item.archivedAt && <span className="v03-pill crimson">已删除</span>}
                   </div>
                   <small>起点 {timeText(calendar, item.startTick, calendar.levels.length - 1)} · 基线修订 {item.basisRevision}</small>
                 </li>
@@ -908,18 +1058,73 @@ function SimulationWorkbench({
               <div className="v03-card">
                 <div className="wrap between">
                   <div>
-                    <h2 style={{ margin: 0 }}>{expDetail.title}</h2>
+                    <h2 style={{ margin: 0 }}>
+                      {expDetail.title}
+                      {expDetail.archivedAt && <span className="v03-pill crimson" style={{ marginLeft: 8 }}>已删除</span>}
+                    </h2>
                     <small>
-                      世界线：{branchName(expDetail.branchId)} · 起点 {timeText(calendar, expDetail.startTick, calendar.levels.length - 1)} · 每步 {expDetail.stepTicks} 刻 · 基线修订 {expDetail.basisRevision}
+                      世界线：{branchName(expDetail.branchId)} · 起点 {timeText(calendar, expDetail.startTick, calendar.levels.length - 1)} · 每步 {expDetail.stepTicks} 刻 · 基线修订 {expDetail.basisRevision}{pro ? ` · v${expDetail.version}` : ''}
                     </small>
                     {expDetail.note && <p style={{ margin: '6px 0 0' }}>{expDetail.note}</p>}
                   </div>
                   {!readOnly && (
-                    <button type="button" className="primary" onClick={() => setRunOpen(v => !v)}>
-                      {runOpen ? '收起运行配置' : '▶ 启动新推演'}
-                    </button>
+                    <div className="wrap">
+                      {!expDetail.archivedAt && (
+                        <button type="button" className="primary" onClick={() => setRunOpen(v => !v)}>
+                          {runOpen ? '收起运行配置' : '▶ 启动新推演'}
+                        </button>
+                      )}
+                      {!expDetail.archivedAt && (
+                        <button type="button" className="quiet" onClick={() => setEditExp({
+                          id: expDetail.id,
+                          version: expDetail.version,
+                          title: expDetail.title,
+                          note: expDetail.note,
+                        })}>编辑标题/备注</button>
+                      )}
+                      <button type="button" className="quiet" onClick={() => toggleExperimentArchived(expDetail, !expDetail.archivedAt)}>
+                        {expDetail.archivedAt ? '恢复实验' : '移入回收站'}
+                      </button>
+                      <button type="button" className="v11-danger-btn" onClick={() => confirmDeleteExperiment(expDetail)}>
+                        彻底删除实验
+                      </button>
+                    </div>
                   )}
                 </div>
+
+                {expDetail.archivedAt && (
+                  <div className="warning wrap between" role="status">
+                    <span>此推演实验已移入回收站。你仍可查阅历史运行、采纳收据与复算校验；恢复后才可启动新推演或修改运行。</span>
+                    {!readOnly && (
+                      <button type="button" className="primary" onClick={() => toggleExperimentArchived(expDetail, false)}>恢复实验</button>
+                    )}
+                  </div>
+                )}
+
+                {expActionError && (
+                  <div className="warning wrap between" role="alert">
+                    <span>{expActionError}</span>
+                    {!readOnly && !expDetail.archivedAt && expActionError.includes('已采纳运行') && (
+                      <button type="button" onClick={() => toggleExperimentArchived(expDetail, true)}>改为移入回收站</button>
+                    )}
+                  </div>
+                )}
+
+                {editExp && editExp.id === expDetail.id && !readOnly && !expDetail.archivedAt && (
+                  <div className="v03-card-alt" aria-label="编辑推演实验">
+                    <h4>编辑实验标题与备注（冻结基线与绑定保持不变）</h4>
+                    <label>实验标题
+                      <input maxLength={120} value={editExp.title} onChange={e => setEditExp({ ...editExp, title: e.target.value })} />
+                    </label>
+                    <label>实验备注
+                      <textarea rows={2} maxLength={4000} value={editExp.note} onChange={e => setEditExp({ ...editExp, note: e.target.value })} />
+                    </label>
+                    <div className="wrap">
+                      <button type="button" className="primary" disabled={!editExp.title.trim()} onClick={saveExperimentEdit}>保存修改</button>
+                      <button type="button" onClick={() => setEditExp(undefined)}>取消</button>
+                    </div>
+                  </div>
+                )}
 
                 {expDetail.bindings.length > 0 ? (
                   <div className="sim-bindings-grid" aria-label="冻结变量">
@@ -943,7 +1148,7 @@ function SimulationWorkbench({
                   </div>
                 ) : <small>该实验未绑定变量，仅可用于安排事件推演。</small>}
 
-                {runOpen && !readOnly && <div className="v03-card-alt" aria-label="配置新推演运行">
+                {runOpen && !readOnly && !expDetail.archivedAt && <div className="v03-card-alt" aria-label="配置新推演运行">
                   <h3>配置并运行推演</h3>
                   <div className="sim-row-edit">
                     <label>推演模式
@@ -1175,6 +1380,12 @@ function SimulationWorkbench({
                   <div className="wrap">
                     <button type="button" onClick={runReproduce}>复算校验</button>
                     <button type="button" className="quiet" onClick={() => setReviewRefresh(n => n + 1)}>刷新差异预览</button>
+                    {!readOnly && !expDetail.archivedAt && (activeRun.state === 'pending' || activeRun.state === 'discarded') && (
+                      <button type="button" className="v11-danger-btn" onClick={() => confirmDeleteRun(expDetail, activeRun)}>
+                        删除运行
+                      </button>
+                    )}
+                    {activeRun.state === 'accepted' && <span className="v03-pill">采纳记录受保护</span>}
                   </div>
                 </div>
 
@@ -1333,7 +1544,7 @@ function SimulationWorkbench({
                         </div>
                       )}
 
-                      {activeRun.state === 'pending' && !readOnly && (
+                      {activeRun.state === 'pending' && !readOnly && !expDetail.archivedAt && (
                         <div className="wrap">
                           <button
                             type="button"

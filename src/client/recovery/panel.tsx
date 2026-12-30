@@ -13,7 +13,10 @@ import {
   MAX_PROJECT_TRANSFER_BYTES,
 } from '../v05/types'
 import type { ExportPreview, ProjectImportPreview } from '../v05/types'
+import { confirmBackupDelete, previewBackupDelete } from '../v11/api'
+import type { BackupDeletePreview } from '../v11/types'
 import './panel.css'
+import '../v11/v11.css'
 
 async function backupRequest<T>(path: string, body?: object, timeoutMs = 180_000): Promise<T> {
   let response: Response
@@ -83,6 +86,9 @@ export function BackupPanel({
   const [backups, setBackups] = useState<BackupList>()
   const [preview, setPreview] = useState<RestorePreview>()
   const [confirmation, setConfirmation] = useState('')
+  const [deletePreview, setDeletePreview] = useState<BackupDeletePreview>()
+  const [deleteConfirm, setDeleteConfirm] = useState('')
+  const [deletingBackup, setDeletingBackup] = useState(false)
   const [selected, select] = useState('')
   const [result, setResult] = useState<RestoreResult>()
   const [backupNotice, setBackupNotice] = useState('')
@@ -133,6 +139,8 @@ export function BackupPanel({
     setImportPreview(undefined)
     setPreview(undefined)
     setConfirmation('')
+    setDeletePreview(undefined)
+    setDeleteConfirm('')
   }, [restoredElsewhere])
 
   // Auto-load export preview when panel is open and selected project changes
@@ -385,12 +393,77 @@ export function BackupPanel({
   function reset() {
     setPreview(undefined)
     setConfirmation('')
+    setDeletePreview(undefined)
+    setDeleteConfirm('')
   }
 
-  async function reload() {
+  async function reload(preserveError = false) {
     reset()
-    setBackupError(undefined)
+    if (!preserveError) setBackupError(undefined)
     setBackups(await backupRequest<BackupList>('', undefined, 60_000))
+  }
+
+  async function openDeletePreview(id: string) {
+    if (deletingBackup || importBusy || exporting) return
+    reset()
+    setResult(undefined)
+    setBackupError(undefined)
+    setBackupNotice('')
+    setDeletingBackup(true)
+    try {
+      const data = await previewBackupDelete(id)
+      setDeletePreview(data)
+    } catch (err) {
+      if (err instanceof RequestError) {
+        setBackupError({ code: err.code, ...friendlyTransferError(err.code, err.message, pro, 'backup') })
+      } else {
+        setBackupError({ code: 'REQUEST_FAILED', summary: err instanceof Error ? err.message : '无法读取备份删除预览，请刷新列表核对。' })
+      }
+    } finally {
+      setDeletingBackup(false)
+    }
+  }
+
+  async function executeDeleteBackup() {
+    if (!deletePreview || deleteConfirm !== '删除备份' || deletingBackup) return
+    const targetId = deletePreview.id
+    const targetToken = deletePreview.token
+    setDeletingBackup(true)
+    setBackupError(undefined)
+    setBackupNotice('')
+    try {
+      const removed = await confirmBackupDelete(targetId, targetToken)
+      reset()
+      setBackupNotice(`已删除备份目录（${targetId.slice(0, 8)}，释放 ${formatBytes(removed.bytes)}）。`)
+      try {
+        await reload(true)
+      } catch (refreshErr) {
+        setBackupError({
+          code: refreshErr instanceof RequestError ? refreshErr.code : 'REQUEST_FAILED',
+          summary: '备份已从磁盘删除，但刷新备份列表失败。',
+          hint: '请点击「刷新备份列表」重新获取最新列表，切勿重复删除。',
+        })
+      }
+    } catch (err) {
+      reset()
+      if (err instanceof RequestError && err.code === 'PREVIEW_CHANGED') {
+        setBackupError({
+          code: err.code,
+          summary: '备份目录内容已发生变化，原删除确认已失效。',
+          hint: '请重新点击「删除备份」或「检查并清理」核对最新文件后再确认（不会自动重试）。',
+        })
+        void reload(true).catch(() => undefined)
+      } else if (err instanceof RequestError && (err.code === 'BACKUP_DELETE_FAILED' || err.code === 'UNSAFE_BACKUP')) {
+        setBackupError({ code: err.code, ...friendlyTransferError(err.code, err.message, pro, 'backup') })
+        void reload(true).catch(() => undefined)
+      } else if (err instanceof RequestError) {
+        setBackupError({ code: err.code, ...friendlyTransferError(err.code, err.message, pro, 'backup') })
+      } else {
+        setBackupError({ code: 'BACKUP_DELETE_FAILED', summary: err instanceof Error ? err.message : '备份删除未完成，请刷新列表核对磁盘状态。' })
+      }
+    } finally {
+      setDeletingBackup(false)
+    }
   }
 
   function restore() {
@@ -481,29 +554,123 @@ export function BackupPanel({
       </div>}
       {result && <p role="status" className="transfer-status">整库恢复成功，现有 {result.projects.length} 个世界观。{pro ? `恢复前副本编号为 ${result.safety.id.slice(0, 8)}。` : '已自动留存恢复前副本。'}</p>}
       {backups && !backups.available && <p>当前为内存库，整库备份需要本地数据库文件。</p>}
-      {backups?.available && !backups.entries.length && <p>暂无可用备份。</p>}
-      {!!backups?.unreadable && <p role="alert">{backups.unreadable} 份备份清单无效，已跳过。</p>}
+      {backups?.available && !backups.entries.length && !backups.unreadable && <p>暂无可用备份。</p>}
+      {!!backups?.unreadable && (
+        <div className="v11-unreadable-box" role="region" aria-label="损坏或无法读取的备份">
+          <strong>发现 {backups.unreadable} 份无法读取或清单损坏的备份（已从恢复列表跳过）</strong>
+          <small>可逐项核验目录中的文件后安全清理；若目录包含陌生文件或符号链接，系统会拒绝删除以防误删。</small>
+          {backups.unreadableIds && backups.unreadableIds.length > 0 && (
+            <div style={{ display: 'grid', gap: 8 }}>
+              {backups.unreadableIds.map(badId => (
+                <div key={badId} style={{ display: 'grid', gap: 6 }}>
+                  <div className="v11-unreadable-row">
+                    <span>损坏备份目录 <code>{badId.slice(0, 8)}</code>{pro ? <small style={{ marginLeft: 6, color: 'var(--muted)' }}>{badId}</small> : null}</span>
+                    <button
+                      type="button"
+                      className="v11-danger-btn"
+                      disabled={deletingBackup || importBusy || exporting}
+                      onClick={() => void openDeletePreview(badId)}
+                    >
+                      检查并清理
+                    </button>
+                  </div>
+                  {deletePreview?.id === badId && (
+                    <div className="v11-danger-box" style={{ marginTop: 0 }}>
+                      <h4>确认删除损坏备份</h4>
+                      <p>
+                        状态：{deletePreview.unreadable ? '清单或快照校验未通过（不可用于恢复）' : '清单可读，但未通过恢复演练，请确认不再需要后再删除'} ·
+                        目录文件：{deletePreview.files.length ? deletePreview.files.join('、') : '（空目录）'} ·
+                        占用大小：<strong>{formatBytes(deletePreview.bytes)}</strong>
+                      </p>
+                      <label>
+                        输入“删除备份”确认从磁盘移除
+                        <input
+                          autoComplete="off"
+                          placeholder="删除备份"
+                          value={deleteConfirm}
+                          disabled={deletingBackup}
+                          onChange={e => setDeleteConfirm(e.target.value)}
+                        />
+                      </label>
+                      <div className="wrap">
+                        <button
+                          type="button"
+                          className="v11-danger-solid"
+                          disabled={deletingBackup || deleteConfirm !== '删除备份'}
+                          onClick={() => void executeDeleteBackup()}
+                        >
+                          {deletingBackup ? '正在删除…' : '确认删除备份'}
+                        </button>
+                        <button type="button" disabled={deletingBackup} onClick={reset}>取消</button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
       {backups?.entries.map(entry => <div className="backup-entry" key={entry.id}>
         <div className="wrap between">
           <div>{new Date(entry.createdAt).toLocaleString('zh-CN')} · {entry.kind === 'manual' ? '手动备份' : '恢复前副本'}
             <small>{entry.projectCount} 个世界观 · {formatBytes(entry.bytes)}{pro ? ' · ' + entry.id.slice(0, 8) : ''}</small>
           </div>
-          <button type="button" disabled={importBusy || exporting} onClick={() => run(async () => {
-            reset()
-            setResult(undefined)
-            setBackupError(undefined)
-            setBackupNotice('')
-            try {
-              setPreview(await backupRequest<RestorePreview>('/' + entry.id + '/preview', undefined, 60_000))
-            } catch (err) {
-              if (err instanceof RequestError) {
-                setBackupError({ code: err.code, ...friendlyTransferError(err.code, err.message, pro, 'backup') })
-                return
+          <div className="wrap">
+            <button type="button" disabled={deletingBackup || importBusy || exporting} onClick={() => run(async () => {
+              reset()
+              setResult(undefined)
+              setBackupError(undefined)
+              setBackupNotice('')
+              try {
+                setPreview(await backupRequest<RestorePreview>('/' + entry.id + '/preview', undefined, 60_000))
+              } catch (err) {
+                if (err instanceof RequestError) {
+                  setBackupError({ code: err.code, ...friendlyTransferError(err.code, err.message, pro, 'backup') })
+                  return
+                }
+                throw err
               }
-              throw err
-            }
-          })}>预览恢复范围</button>
+            })}>预览恢复范围</button>
+            <button
+              type="button"
+              className="v11-danger-btn"
+              disabled={deletingBackup || importBusy || exporting}
+              onClick={() => void openDeletePreview(entry.id)}
+            >
+              删除备份
+            </button>
+          </div>
         </div>
+        {deletePreview?.id === entry.id && <div className="v11-danger-box">
+          <h4>确认删除此整库备份</h4>
+          <p>
+            {deletePreview.unreadable ? '注意：此备份清单或快照文件最新校验已异常（不可用于恢复）。' : null}
+            即将永久删除磁盘备份文件（{deletePreview.files.join('、') || '空目录'}，共 <strong>{formatBytes(deletePreview.bytes)}</strong>）。
+            此操作不可撤销；删除最后一份备份后将无法通过本功能恢复历史整库。
+          </p>
+          <label>
+            输入“删除备份”确认删除
+            <input
+              autoComplete="off"
+              placeholder="删除备份"
+              value={deleteConfirm}
+              disabled={deletingBackup}
+              onChange={e => setDeleteConfirm(e.target.value)}
+            />
+          </label>
+          <div className="wrap">
+            <button
+              type="button"
+              className="v11-danger-solid"
+              disabled={deletingBackup || deleteConfirm !== '删除备份'}
+              onClick={() => void executeDeleteBackup()}
+            >
+              {deletingBackup ? '正在删除…' : '确认删除备份'}
+            </button>
+            <button type="button" disabled={deletingBackup} onClick={reset}>取消</button>
+          </div>
+        </div>}
         {preview?.backup.id === entry.id && <div className="backup-preview">
           <p>校验通过。<strong>恢复将替换当前全部世界观及所有附件</strong>（下方统计中的资料、文档、事件数不含附件数）。恢复前会自动创建当前库的安全副本。</p>
           <div className="backup-scope">
@@ -606,7 +773,7 @@ export function BackupPanel({
 
     <div className="import-box transfer-section">
       <h3>导入单个世界观</h3>
-      <p className="transfer-note">支持织界导出的单世界 JSON 文件（v1–v7，最大 128 MiB）。选定文件后可先「只检查文件」确认可读性，也可直接作为独立新世界导入，不会覆盖已有世界观。</p>
+      <p className="transfer-note">支持织界导出的单世界 JSON 文件（v1–v8，最大 128 MiB）。选定文件后可先「只检查文件」确认可读性，也可直接作为独立新世界导入，不会覆盖已有世界观。</p>
       <div className="wrap">
         <label className="transfer-file-label">选择世界观 JSON 文件
           <input
