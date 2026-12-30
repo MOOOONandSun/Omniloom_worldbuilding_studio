@@ -3,12 +3,13 @@ import type { FastifyInstance, FastifyRequest } from 'fastify'
 import { z } from 'zod'
 import { parseDynamicReferences } from '../../shared/history.js'
 import { definitionNameSchema, projectIdSchema } from '../../shared/projects.js'
+import { ProjectRequestError } from './store.js'
 import { fail, scope } from '../history/statements.js'
 import { transaction } from '../storage/migrations.js'
 
-const tables = { type: 'entity_types', field: 'field_definitions', relationType: 'relation_types' } as const
+const tables = { type: 'entity_types', component: 'components', field: 'field_definitions', relationType: 'relation_types' } as const
 type Kind = keyof typeof tables
-const params = z.object({ projectId: projectIdSchema, kind: z.enum(['type', 'field', 'relationType']), definitionId: projectIdSchema })
+const params = z.object({ projectId: projectIdSchema, kind: z.enum(['type', 'component', 'field', 'relationType']), definitionId: projectIdSchema })
 const name = definitionNameSchema.shape.name
 const body = z.strictObject({
   name, expectedName: name.optional(), inverseLabel: name.nullable().optional(),
@@ -26,7 +27,11 @@ function definition(db: DatabaseSync, worldId: string, kind: Kind, id: string) {
 function count(db: DatabaseSync, sql: string, worldId: string, id: string) {
   return Number(db.prepare(sql).get(worldId, id)?.n ?? 0)
 }
-function dependencies(db: DatabaseSync, worldId: string, kind: Kind, id: string) {
+function dependencies(db: DatabaseSync, worldId: string, kind: Kind, id: string): Record<string, number> {
+  if (kind === 'component') return {
+    entities: count(db, 'SELECT count(*) AS n FROM entity_components WHERE world_id=? AND component_id=?', worldId, id),
+    fields: count(db, 'SELECT count(*) AS n FROM field_definitions WHERE world_id=? AND component_id=?', worldId, id),
+  }
   if (kind === 'type') return {
     entities: count(db, 'SELECT count(*) AS n FROM entities WHERE world_id=? AND type_id=?', worldId, id),
     fields: count(db, 'SELECT count(*) AS n FROM field_definitions WHERE world_id=? AND type_id=?', worldId, id),
@@ -72,9 +77,9 @@ function update(db: DatabaseSync, worldId: string, kind: Kind, id: string, input
     if (db.prepare('SELECT 1 FROM ' + tables[kind] + ' WHERE world_id=? AND name=? AND id<>?').get(worldId, input.name, id)) {
       fail(409, 'DUPLICATE_DEFINITION', '这个世界观已有同名定义')
     }
-    if (kind === 'type') {
-      if (input.inverseLabel !== undefined) fail(422, 'DEFINITION_INVALID_LABEL', '类别没有反向名称')
-      db.prepare('UPDATE entity_types SET name=? WHERE world_id=? AND id=?').run(input.name, worldId, id)
+    if (kind === 'type' || kind === 'component') {
+      if (input.inverseLabel !== undefined) fail(422, 'DEFINITION_INVALID_LABEL', '类别和组件没有反向名称')
+      db.prepare('UPDATE ' + tables[kind] + ' SET name=? WHERE world_id=? AND id=?').run(input.name, worldId, id)
       return { id, name: input.name }
     }
     const inverse = input.inverseLabel === undefined ? row.inverse_label ?? null : input.inverseLabel
@@ -96,7 +101,8 @@ export function registerDefinitions(api: FastifyInstance) {
   })
   api.patch(path, async request => {
     const { projectId, kind, definitionId } = params.parse(request.params)
-    return update(dbOf(request), projectId, kind, definitionId, body.parse(request.body))
+    const schema = kind === 'component' ? body.extend({ expectedName: name }) : body
+    return update(dbOf(request), projectId, kind, definitionId, schema.parse(request.body))
   })
   api.delete(path, async request => {
     const { projectId, kind, definitionId } = params.parse(request.params)
@@ -104,8 +110,9 @@ export function registerDefinitions(api: FastifyInstance) {
     return transaction(db, () => {
       scope(db, projectId, true)
       definition(db, projectId, kind, definitionId)
-      if (Object.values(dependencies(db, projectId, kind, definitionId)).some(value => value > 0)) {
-        fail(409, 'DEFINITION_IN_USE', '定义仍被资料、字段、历史或正文引用，不能删除')
+      const counts = dependencies(db, projectId, kind, definitionId)
+      if (Object.values(counts).some(value => value > 0)) {
+        throw new ProjectRequestError(409, 'DEFINITION_IN_USE', '定义仍被资料、字段、历史或正文引用，不能删除', { counts })
       }
       db.prepare('DELETE FROM ' + tables[kind] + ' WHERE world_id=? AND id=?').run(projectId, definitionId)
       return { id: definitionId, deleted: true }

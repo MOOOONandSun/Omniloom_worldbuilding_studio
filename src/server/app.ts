@@ -12,6 +12,8 @@ import { registerDocuments } from './documents/routes.js'
 import { registerTime } from './time/routes.js'
 import { registerEvents } from './events/routes.js'
 import { registerHistory } from './history/routes.js'
+import { registerProjectPurge } from './projects/purge.js'
+import { registerTrash } from './projects/trash.js'
 import { registerDefinitions } from './projects/definitions.js'
 import { registerWorldlines } from './v03/worldlines.js'
 import { registerMaps } from './v03/maps.js'
@@ -155,6 +157,8 @@ export function createApp(options: CreateAppOptions = {}) {
       registerEvents(api)
       registerHistory(api)
       registerDefinitions(api)
+      registerProjectPurge(api)
+      registerTrash(api)
       registerWorldlines(api)
       registerMaps(api)
       registerKnowledge(api)
