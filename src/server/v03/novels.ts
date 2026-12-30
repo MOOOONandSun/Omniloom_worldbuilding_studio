@@ -5,7 +5,7 @@ import { z } from 'zod'
 import { fail, requireEntity, scope } from '../history/statements.js'
 import { transaction } from '../storage/migrations.js'
 import type { Row } from './core.js'
-import { archiveBody, baseParams, branchOf, dbOf, eventInBranch, id, name, patchRow, position, rowById, setArchived,
+import { archiveBody, baseParams, dbOf, eventInBranch, id, name, patchRow, position, rowById, setArchived,
   summary, tick, v03, version, writeable } from './core.js'
 
 const root=v03+'/novels'
@@ -73,7 +73,8 @@ function writeNode(db:DatabaseSync,world:string,novel:string,k:Kind,raw:unknown,
   const input=editId?sceneInput.extend({expectedVersion:version}).parse(raw):sceneInput.parse(raw)
   checkedParent(db,world,novel,'chapters',input.parentId)
   if((input.worldTick!==null||input.eventId)&&!input.branchId) fail(422,'SCENE_BRANCH_REQUIRED','有明确世界时间或关联事件的场景必须选择世界线')
-  if(input.branchId) branchOf(db,world,input.branchId)
+  if(existing?.branch_id) scope(db,world,true,String(existing.branch_id))
+  if(input.branchId) scope(db,world,true,input.branchId)
   if(input.eventId) eventInBranch(db,world,input.branchId!,input.eventId)
   for(const entity of input.entityIds) requireEntity(db,world,entity)
   let row:Row

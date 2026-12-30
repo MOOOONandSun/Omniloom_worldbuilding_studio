@@ -130,6 +130,7 @@ export function decodeFile(name: string, type: z.infer<typeof mime>, encoded: st
 const metadata = z.object({
   id: z.uuid(), filename, description, mime, role, created_at: z.iso.datetime(), updated_at: z.iso.datetime(),
   archived_at: z.iso.datetime().nullable(), version: z.number().int().positive(),
+  bytes: z.number().int().min(1).max(maxBytes), sha256: z.string().regex(/^[a-f0-9]{64}$/),
 })
 
 export function verifyAttachments(db: DatabaseSync, reject: (message: string) => never) {
@@ -137,7 +138,7 @@ export function verifyAttachments(db: DatabaseSync, reject: (message: string) =>
     try {
       const item = metadata.parse(row)
       const decoded = decodeFile(item.filename, item.mime, String(row.content_base64))
-      if (decoded.bytes.length === row.bytes && decoded.sha256 === row.sha256) continue
+      if (decoded.bytes.length === item.bytes && decoded.sha256 === item.sha256) continue
     } catch {
       // Use the same portable error for backups and single-project files.
     }

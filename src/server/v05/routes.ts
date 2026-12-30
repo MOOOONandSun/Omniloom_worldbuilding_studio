@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite'
 import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
+import { checkReceipt, receipt, token } from '../projects/purge.js'
 import { fail, scope } from '../history/statements.js'
 import { currentSchemaVersion } from '../recovery/store.js'
 import { transaction } from '../storage/migrations.js'
@@ -116,8 +117,10 @@ function change(db: DatabaseSync, world: string, attachment: string, input: z.in
   })
 }
 
-function list(db: DatabaseSync, world: string, query: z.infer<typeof filters>) {
-  scope(db, world)
+const ownerFilters = filters.pick({ ownerType: true, ownerId: true, role: true })
+const empty = ownerFilters.extend({ token, confirm: z.literal('清空附件回收站') })
+
+function attachmentScope(world: string, query: z.infer<typeof ownerFilters>) {
   const clauses = ['world_id=?']
   const args: SQLInputValue[] = [world]
   if (query.ownerId && (!query.ownerType || query.ownerType === 'world')) fail(422, 'INVALID_OWNER', '请指定所属对象类型')
@@ -130,6 +133,12 @@ function list(db: DatabaseSync, world: string, query: z.infer<typeof filters>) {
     clauses.push('role=?')
     args.push(query.role)
   }
+  return { clauses, args }
+}
+
+function list(db: DatabaseSync, world: string, query: z.infer<typeof filters>) {
+  scope(db, world)
+  const { clauses, args } = attachmentScope(world, query)
   if (query.archived !== 'all') clauses.push(query.archived === 'true' ? 'archived_at IS NOT NULL' : 'archived_at IS NULL')
   const from = ' FROM attachments WHERE ' + clauses.join(' AND ')
   const total = db.prepare('SELECT count(*) AS n' + from).get(...args)!.n
@@ -150,6 +159,39 @@ export function registerAttachments(api: FastifyInstance) {
     routes.post('/attachments', { bodyLimit: 14 * 1024 * 1024 }, async (request, reply) =>
       reply.code(201).send(create(dbOf(request), baseParams.parse(request.params).projectId, upload.parse(request.body))))
     const path = '/attachments/:attachmentId'
+    routes.delete(path, async request => {
+      const { projectId, attachmentId } = params.parse(request.params)
+      const { expectedVersion } = z.strictObject({ expectedVersion: z.coerce.number().pipe(version) }).parse(request.query)
+      const db = dbOf(request)
+      return transaction(db, () => {
+        scope(db, projectId, true)
+        const row = detail(db, projectId, attachmentId)
+        if (!row.archivedAt) fail(409, 'ATTACHMENT_NOT_ARCHIVED', '请先将附件移入回收站')
+        if (row.version !== expectedVersion) fail(409, 'ATTACHMENT_CHANGED', '附件已变化，请刷新后重新确认')
+        db.prepare('DELETE FROM attachments WHERE world_id=? AND id=? AND archived_at IS NOT NULL AND version=?')
+          .run(projectId, attachmentId, expectedVersion)
+        return { id: attachmentId, purged: 1, releasedBytes: row.bytes }
+      })
+    })
+    for (const preview of [true, false]) {
+      routes.post('/attachments/trash/' + (preview ? 'preview' : 'empty'), async (request, reply) => {
+        const { projectId } = baseParams.parse(request.params)
+        const input = preview ? ownerFilters.parse(request.body) : empty.parse(request.body)
+        const db = dbOf(request)
+        return transaction(db, () => {
+          scope(db, projectId, true)
+          const { clauses, args } = attachmentScope(projectId, input)
+          const from = ' FROM attachments WHERE archived_at IS NOT NULL AND ' + clauses.join(' AND ')
+          const rows = db.prepare('SELECT id, version, archived_at, bytes, sha256' + from + ' ORDER BY id').all(...args)
+          const releasedBytes = rows.reduce((sum, row) => sum + Number(row.bytes), 0)
+          const current = receipt(reply, 'attachments', [clauses, args, rows])
+          if (!('token' in input) || typeof input.token !== 'string') return { count: rows.length, releasedBytes, token: current }
+          checkReceipt(input.token, current)
+          const result = db.prepare('DELETE' + from).run(...args)
+          return { purged: result.changes, releasedBytes }
+        })
+      })
+    }
     routes.get(path, async request => {
       const { projectId, attachmentId } = params.parse(request.params)
       return detail(dbOf(request), projectId, attachmentId)

@@ -3,7 +3,7 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { expect, it } from 'vitest'
-import { backend, type Bundle, type Imported } from './backend-fixture.js'
+import { legacyColumns, backend, type Bundle, type Imported } from './backend-fixture.js'
 
 const encoded = (text: string) => Buffer.from(text).toString('base64')
 const txt = { filename: '笔记.txt', mime: 'text/plain', contentBase64: encoded('中文资料\n第二行') }
@@ -76,7 +76,7 @@ it('校验文件名、格式、角色、编码和大小，PDF 和文本强制下
   const p = await api.project()
   const base = p.root + '/v05/attachments'
   const max = 10 * 1024 * 1024
-  expect(await api.read(p.root + '/v05/capabilities')).toMatchObject({ maxBytes: max, schemaVersion: 9 })
+  expect(await api.read(p.root + '/v05/capabilities')).toMatchObject({ maxBytes: max, schemaVersion: 10 })
   for (const invalid of [
     { ...txt, filename: '../文件.txt' }, { ...txt, filename: 'a\r\n.txt' }, { ...txt, filename: 'a.svg' },
     { ...txt, contentBase64: '/w==' }, { ...txt, contentBase64: 'YQ=' }, { ...txt, contentBase64: encoded('<svg/>') },
@@ -113,7 +113,7 @@ it('跨版本导入、重启和备份恢复核对四类归属及世界封面，�
   await api.write(base, { ...png, role: 'cover', ownerType: 'novel', ownerId: novel })
   const backup = await api.write<{id:string}>('/backups', {})
   const original = await api.read<Bundle>(p.root + '/export')
-  expect(original).toMatchObject({ version: 7, schemaVersion: 9 })
+  expect(original).toMatchObject({ version: 8, schemaVersion: 10 })
   const copied = await api.write<Imported>('/projects/import', original)
   const clone = await api.read<Bundle>('/projects/' + copied.projectId + '/export')
   expect(clone.data.attachments).toHaveLength(5)
@@ -130,6 +130,7 @@ it('跨版本导入、重启和备份恢复核对四类归属及世界封面，�
   }
   expect((await api.read<unknown[]>('/projects')).length).toBe(2)
   const legacy = structuredClone(original)
+  legacyColumns(legacy)
   legacy.version = 6
   legacy.schemaVersion = 8
   delete legacy.data.attachments

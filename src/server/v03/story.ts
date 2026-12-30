@@ -46,7 +46,7 @@ function coordinates(db:DatabaseSync,world:string,thread:Row,body:z.infer<typeof
     }
   }
   if((body.worldTick!==null||body.eventId)&&!branch) fail(422,'STORY_BRANCH_REQUIRED','指定世界时间或事件前，请先选择世界线')
-  if(branch) branchOf(db,world,branch)
+  if(branch) scope(db,world,true,branch)
   if(body.eventId) eventInBranch(db,world,branch!,body.eventId)
   return branch
 }
@@ -106,7 +106,9 @@ export function registerStoryThreads(api:FastifyInstance) {
     const {projectId,threadId,nodeId}=nodeParams.parse(request.params),db=dbOf(request); scope(db,projectId,true)
     const thread=rowById(db,'story_threads',projectId,threadId);writeable(thread)
     const input=nodeInput.extend({expectedVersion:version}).parse(request.body)
-    writeable(nodeOf(db,projectId,threadId,nodeId),input.expectedVersion)
+    const previous=nodeOf(db,projectId,threadId,nodeId)
+    if(previous.branch_id) scope(db,projectId,true,String(previous.branch_id))
+    writeable(previous,input.expectedVersion)
     const branch=coordinates(db,projectId,thread,input)
     return nodeDto(patchRow(db,'story_thread_nodes',projectId,nodeId,{branch_id:branch,scene_id:input.sceneId,event_id:input.eventId,
       title:input.title,note:input.note,narrative_order:input.narrativeOrder,world_tick:input.worldTick,phase:input.phase}))

@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { projectIdSchema as id } from './projects.js'
-import { tickSchema as tick } from './time.js'
+import { sequenceSchema, tickSchema as tick } from './time.js'
 
 export const simulationLimits = {
   variables: 24, rules: 20, steps: 100, edits: 200, changes: 600, events: 120,
@@ -26,6 +26,12 @@ export const experimentCreate = z.strictObject({
   startTick: tick, stepTicks: z.number().int().min(1).max(simulationLimits.stepTicks),
   bindings: z.array(bindingInput).max(simulationLimits.variables).default([]),
 })
+export const experimentPatch = z.strictObject({
+  expectedVersion: sequenceSchema, title: experimentTitle.optional(), note: experimentNote.optional(),
+}).refine(input => input.title !== undefined || input.note !== undefined, '请填写实验标题或备注')
+export const ruleSetPatch = z.strictObject({
+  expectedVersion: sequenceSchema, name: experimentTitle.optional(), summary: experimentNote.optional(),
+}).refine(input => input.name !== undefined || input.summary !== undefined, '请填写规则集名称或说明')
 export const engineMode = z.enum(['manual', 'rules', 'mixed'])
 export const seed = z.number().int().min(0).max(0xffffffff)
 const step = z.number().int().min(1).max(simulationLimits.steps)

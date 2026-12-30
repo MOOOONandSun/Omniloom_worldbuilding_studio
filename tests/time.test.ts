@@ -217,7 +217,7 @@ it('拒绝无效输入及项目外分支、实体、修订，隔离同项目其�
   const b = fixture('-b')
   expect(state(a, 135)).toMatchObject({ revision: null, facts: [], relations: [], timePending: { facts: [], relations: [] } })
   const branchId = 'extra-test-branch'
-  db.prepare('INSERT INTO branches VALUES (?, ?, ?, 0)').run(branchId, a.worldId, '额外分支')
+  db.prepare('INSERT INTO branches (id, world_id, name, is_main) VALUES (?, ?, ?, 0)').run(branchId, a.worldId, '额外分支')
   const { factIds, relationIds } = commit(a, {
     facts: [{ ...fact(a, '国王'), branchId }],
     relations: [{ ...edge(a), branchId }],

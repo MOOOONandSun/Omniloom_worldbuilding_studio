@@ -4,11 +4,13 @@ import { randomUUID } from 'node:crypto'
 import { databaseGenerationHeader } from '../../shared/backups.js'
 import type { Readable } from 'node:stream'
 import { createBackup, listBackups, previewBackup, restoreBackup } from './store.js'
+import { deleteBackup, previewBackupDeletion } from './backup-delete.js'
 import { importProject, previewProjectImport } from './project-import.js'
 import { exportFile, limits, measureProject, receiveFile, temporaryTransfer, TransferLimitError } from './project-file.js'
 
 const params = z.strictObject({ id: z.uuid() })
 const confirm = z.strictObject({ confirm: z.literal('恢复整库'), token: z.string().regex(/^[a-f0-9]{64}$/) })
+const confirmDelete = confirm.extend({ confirm: z.literal('删除备份') })
 
 function database(request: FastifyRequest) {
   const db = request.db ?? request.server.db
@@ -67,6 +69,13 @@ export function registerBackups(api: FastifyInstance) {
     return reply.code(201).send(createBackup(database(request)).record)
   })
   api.get('/backups/:id/preview', async request => previewBackup(database(request), params.parse(request.params).id))
+  api.get('/backups/:id/delete-preview', async request =>
+    previewBackupDeletion(database(request), params.parse(request.params).id, generationOf(spaceKey(request))))
+  api.delete('/backups/:id', async request => {
+    const { id } = params.parse(request.params)
+    const { token } = confirmDelete.parse(request.body)
+    return deleteBackup(database(request), id, generationOf(spaceKey(request)), token)
+  })
   api.post('/backups/:id/restore', async (request, reply) => {
     const { token } = confirm.parse(request.body)
     const result = restoreBackup(database(request), params.parse(request.params).id, token)

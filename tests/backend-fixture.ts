@@ -21,6 +21,16 @@ export type Applied = { revision: number; factIds: string[]; relationIds: string
 export type Bundle = { application: string; format: string; version: number; schemaVersion?: number; exportedAt: string; projectId: string; data: Record<string, Record<string, unknown>[]> }
 export interface Imported { projectId: string; mainBranchId: string; name: string; schemaVersion: number; counts: Record<string, number> }
 
+/** Construct pre-010 JSON fixtures with the exact columns those writers emitted. */
+export function legacyColumns(file: Bundle) {
+  for (const table of ['branches', 'historical_snapshots', 'simulation_experiments', 'simulation_rule_sets']) {
+    for (const row of file.data[table] ?? []) {
+      delete row.version
+      delete row.archived_at
+    }
+  }
+}
+
 export async function backend(disk = false) {
   const dir = disk ? mkdtempSync(join(tmpdir(), 'omniloom-server-tests-')) : null
   const databasePath = dir ? join(dir, '样例.sqlite') : ':memory:'

@@ -5,7 +5,7 @@ import type { DocumentDetail } from '../src/shared/documents.js'
 import type { EntityState } from '../src/shared/time.js'
 import { parseDynamicReferences } from '../src/shared/history.js'
 import { currentSchemaVersion } from '../src/server/recovery/store.js'
-import { backend, ctx, known, text, unlimited } from './backend-fixture.js'
+import { legacyColumns, backend, ctx, known, text, unlimited } from './backend-fixture.js'
 import type { Applied, Bundle, Imported } from './backend-fixture.js'
 
 it('从实际导出文件复制同名独立世界；映射正文、纪元和因果，重启后可查新旧修订', async () => {
@@ -91,6 +91,7 @@ it('导入拒绝坏外键、跨世界和坏正文引用，旧 v3/v5 文件升版
   }
   expect((await api.read<unknown[]>('/projects')).length).toBe(1)
   const legacy = structuredClone(raw)
+  legacyColumns(legacy)
   legacy.version = 3
   legacy.schemaVersion = 5
   const v5Tables = new Set(['worlds','branches','entity_types','components','entities','entity_components',

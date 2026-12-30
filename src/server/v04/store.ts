@@ -2,10 +2,12 @@ import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import type { SnapshotFact } from '../../shared/history.js'
 import { scalar, simulationEngineVersion, executionConfig } from '../../shared/simulation.js'
-import type { experimentCreate, Program, runCreate, SimulationScalar, Trace } from '../../shared/simulation.js'
+import type { experimentCreate, experimentPatch, Program, ruleSetPatch, runCreate, SimulationScalar, Trace } from '../../shared/simulation.js'
 import type { z } from 'zod'
 import { fact, fail, lookupField, requireEntity, scope } from '../history/statements.js'
+import { ProjectRequestError } from '../projects/store.js'
 import { transaction } from '../storage/migrations.js'
+import type { archiveBody } from '../v03/core.js'
 import { branchRevision } from '../v03/core.js'
 import { execute, normalizeProgram, numericKeys } from './engine.js'
 
@@ -35,7 +37,7 @@ const readJson=(value:unknown):unknown=>JSON.parse(String(value)) as unknown
 function experimentDto(row:Row) {
   return {id:String(row.id),title:String(row.title),note:String(row.note),branchId:String(row.branch_id),
     basisRevision:Number(row.basis_revision??0),startTick:Number(row.start_tick),stepTicks:Number(row.step_ticks),
-    createdAt:String(row.created_at)}
+    createdAt:String(row.created_at),version:Number(row.version??1),archivedAt:(row.archived_at??null) as string|null}
 }
 export function bindings(db:DatabaseSync,world:string,experimentId:string) {
   return db.prepare('SELECT * FROM simulation_bindings WHERE world_id=? AND experiment_id=? ORDER BY variable_key')
@@ -51,10 +53,11 @@ export function experiment(db:DatabaseSync,world:string,id:string) {
   if(!row)fail(404,'SIM_EXPERIMENT_NOT_FOUND','在这个世界观找不到推演实验')
   return {...experimentDto(row),bindings:bindings(db,world,id)}
 }
-export function listExperiments(db:DatabaseSync,world:string,query:Page&{branchId?:string}) {
+export function listExperiments(db:DatabaseSync,world:string,query:Page&{branchId?:string;includeDeleted?:'0'|'1'}) {
   scope(db,world,false,query.branchId)
   const rows=db.prepare(`SELECT * FROM simulation_experiments WHERE world_id=? AND (? IS NULL OR branch_id=?)
-    ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?`).all(world,query.branchId??null,query.branchId??null,query.limit+1,query.offset)
+    AND (?=1 OR archived_at IS NULL) ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?`)
+    .all(world,query.branchId??null,query.branchId??null,query.includeDeleted==='1'?1:0,query.limit+1,query.offset)
   return page(rows.map(experimentDto),query)
 }
 function page<T>(rows:T[],query:Page) {
@@ -88,7 +91,8 @@ export function createExperiment(db:DatabaseSync,world:string,input:ExperimentIn
     const p=scope(db,world,true,input.branchId), rev=input.basisRevision??p.latest??0
     const branch=branchRevision(db,world,p.branchId,rev)
     const now=new Date().toISOString(), id=randomUUID(), keySet=new Set<string>(), fields=new Set<string>()
-    db.prepare('INSERT INTO simulation_experiments VALUES (?,?,?,?,?,?,?,?,?)')
+    db.prepare(`INSERT INTO simulation_experiments
+      (id,world_id,branch_id,basis_revision,title,note,start_tick,step_ticks,created_at) VALUES (?,?,?,?,?,?,?,?,?)`)
       .run(id,world,branch.id,rev||null,input.title,input.note,input.startTick,input.stepTicks,now)
     const insert=db.prepare('INSERT INTO simulation_bindings VALUES (?,?,?,?,?,?,?,?,?)')
     for(const entry of input.bindings) {
@@ -116,6 +120,54 @@ export function createExperiment(db:DatabaseSync,world:string,input:ExperimentIn
   })
 }
 
+export function writableExperiment(db:DatabaseSync,world:string,id:string,allowArchived=false) {
+  const e=experiment(db,world,id)
+  scope(db,world,true,e.branchId)
+  if(!allowArchived&&e.archivedAt!==null)fail(409,'SIM_EXPERIMENT_ARCHIVED','实验已归档，请先恢复')
+  return e
+}
+function checkExperimentVersion(current:number,expected:number) {
+  if(current!==expected)fail(409,'SIM_EXPERIMENT_CHANGED','实验或运行记录已变化，请重新读取')
+}
+// A cascaded delete must never silently remove runs added or reviewed in another tab.
+export function bumpExperimentVersion(db:DatabaseSync,world:string,id:string) {
+  const updated=db.prepare(`UPDATE simulation_experiments SET version=version+1
+    WHERE world_id=? AND id=? AND version<? RETURNING version`).get(world,id,Number.MAX_SAFE_INTEGER)
+  if(!updated)fail(409,'SIM_VERSION_LIMIT','实验已达到版本上限')
+  return Number(updated.version)
+}
+type ExperimentEdit=z.infer<typeof experimentPatch>|z.infer<typeof archiveBody>
+export function patchExperiment(db:DatabaseSync,world:string,id:string,input:ExperimentEdit) {
+  return transaction(db,()=>{
+    const e=writableExperiment(db,world,id,'archived' in input)
+    checkExperimentVersion(e.version,input.expectedVersion)
+    if('archived' in input) {
+      if((e.archivedAt!==null)===input.archived)return e
+      db.prepare('UPDATE simulation_experiments SET archived_at=? WHERE world_id=? AND id=?')
+        .run(input.archived?new Date().toISOString():null,world,id)
+    } else {
+      db.prepare('UPDATE simulation_experiments SET title=?,note=? WHERE world_id=? AND id=?')
+        .run(input.title??e.title,input.note??e.note,world,id)
+    }
+    bumpExperimentVersion(db,world,id)
+    return experiment(db,world,id)
+  })
+}
+export function deleteExperiment(db:DatabaseSync,world:string,id:string,expectedVersion:number) {
+  return transaction(db,()=>{
+    const e=writableExperiment(db,world,id,true)
+    const acceptedRuns=Number(db.prepare(`SELECT count(*) AS n FROM simulation_runs
+      WHERE world_id=? AND experiment_id=? AND state='accepted'`).get(world,id)!.n)
+    if(acceptedRuns)throw new ProjectRequestError(409,'SIM_EXPERIMENT_HAS_ACCEPTED_RUNS',
+      '实验有 '+acceptedRuns+' 条已采纳运行，请归档以保留采纳收据',{counts:{acceptedRuns}})
+    checkExperimentVersion(e.version,expectedVersion)
+    const runs=db.prepare('DELETE FROM simulation_runs WHERE world_id=? AND experiment_id=?').run(world,id)
+    const bindings=db.prepare('DELETE FROM simulation_bindings WHERE world_id=? AND experiment_id=?').run(world,id)
+    db.prepare('DELETE FROM simulation_experiments WHERE world_id=? AND id=?').run(world,id)
+    return {id,deleted:true,counts:{runs:Number(runs.changes),bindings:Number(bindings.changes)}}
+  })
+}
+
 function ruleSetRow(db:DatabaseSync,world:string,id:string) {
   const row=db.prepare('SELECT * FROM simulation_rule_sets WHERE world_id=? AND id=?').get(world,id)
   if(!row)fail(404,'SIM_RULE_SET_NOT_FOUND','找不到当前世界观的规则集')
@@ -127,7 +179,8 @@ function ruleVersionDto(row:Row) {
     program,variables:numericKeys(program),createdAt:String(row.created_at)}
 }
 function ruleSetDto(row:Row) {
-  return {id:String(row.id),name:String(row.name),summary:String(row.summary),createdAt:String(row.created_at)}
+  return {id:String(row.id),name:String(row.name),summary:String(row.summary),createdAt:String(row.created_at),
+    version:Number(row.version??1)}
 }
 export function listRuleSets(db:DatabaseSync,world:string,query:Page) {
   scope(db,world)
@@ -156,18 +209,53 @@ function insertVersion(db:DatabaseSync,world:string,setId:string,version:number,
 export function createRuleSet(db:DatabaseSync,world:string,input:{name:string;summary:string;program:unknown}) {
   return transaction(db,()=>{
     scope(db,world,true)
-    const row=db.prepare('INSERT INTO simulation_rule_sets VALUES (?,?,?,?,?) ON CONFLICT(world_id,name) DO NOTHING RETURNING *')
+    const row=db.prepare(`INSERT INTO simulation_rule_sets (id,world_id,name,summary,created_at)
+      VALUES (?,?,?,?,?) ON CONFLICT(world_id,name) DO NOTHING RETURNING *`)
       .get(randomUUID(),world,input.name,input.summary,new Date().toISOString())
     if(!row)fail(409,'SIM_RULE_SET_NAME_TAKEN','当前世界观已有同名规则集')
     return {...ruleSetDto(row),latest:insertVersion(db,world,String(row.id),1,normalizeProgram(input.program))}
   })
 }
+function nextSetVersion(current:number) {
+  if(current>=Number.MAX_SAFE_INTEGER)fail(409,'SIM_VERSION_LIMIT','规则集已达到版本上限')
+  return current+1
+}
+export function patchRuleSet(db:DatabaseSync,world:string,id:string,input:z.infer<typeof ruleSetPatch>) {
+  return transaction(db,()=>{
+    scope(db,world,true)
+    const row=ruleSetDto(ruleSetRow(db,world,id))
+    if(row.version!==input.expectedVersion)fail(409,'SIM_RULE_SET_CHANGED','规则集已变化，请重新读取')
+    const updated=db.prepare(`UPDATE OR IGNORE simulation_rule_sets SET name=?,summary=?,version=?
+      WHERE world_id=? AND id=? RETURNING *`)
+      .get(input.name??row.name,input.summary??row.summary,nextSetVersion(row.version),world,id)
+    if(!updated)fail(409,'SIM_RULE_SET_NAME_TAKEN','当前世界观已有同名规则集')
+    return ruleSetDto(updated)
+  })
+}
+export function deleteRuleSet(db:DatabaseSync,world:string,id:string,expectedVersion:number) {
+  return transaction(db,()=>{
+    scope(db,world,true)
+    const row=ruleSetRow(db,world,id)
+    const runs=Number(db.prepare(`SELECT count(*) AS n FROM simulation_runs r JOIN simulation_rule_versions v
+      ON r.world_id=v.world_id AND r.rule_version_id=v.id WHERE v.world_id=? AND v.rule_set_id=?`).get(world,id)!.n)
+    if(runs)throw new ProjectRequestError(409,'SIM_RULE_SET_IN_USE',
+      '规则集仍被 '+runs+' 条运行记录引用，不能删除',{counts:{runs}})
+    if(row.version!==expectedVersion)fail(409,'SIM_RULE_SET_CHANGED','规则集已变化，请重新读取')
+    const versions=db.prepare('DELETE FROM simulation_rule_versions WHERE world_id=? AND rule_set_id=?').run(world,id)
+    db.prepare('DELETE FROM simulation_rule_sets WHERE world_id=? AND id=?').run(world,id)
+    return {id,deleted:true,counts:{versions:Number(versions.changes)}}
+  })
+}
 export function newRuleVersion(db:DatabaseSync,world:string,setId:string,expected:number,program:unknown) {
   return transaction(db,()=>{
-    scope(db,world,true);ruleSetRow(db,world,setId)
+    scope(db,world,true)
+    const row=ruleSetRow(db,world,setId)
     const latest=Number(db.prepare('SELECT max(version) AS n FROM simulation_rule_versions WHERE world_id=? AND rule_set_id=?').get(world,setId)?.n)
     if(latest!==expected)fail(409,'SIM_RULE_SET_CHANGED','规则集已有新版本，请重新读取')
-    return insertVersion(db,world,setId,latest+1,normalizeProgram(program))
+    // The existing /versions input still refers to the latest immutable program, not the set metadata.
+    const ruleSetVersion=nextSetVersion(Number(row.version))
+    db.prepare('UPDATE simulation_rule_sets SET version=? WHERE world_id=? AND id=?').run(ruleSetVersion,world,setId)
+    return {...insertVersion(db,world,setId,latest+1,normalizeProgram(program)),ruleSetVersion}
   })
 }
 export function runRow(db:DatabaseSync,world:string,experimentId:string,runId:string) {
@@ -210,7 +298,7 @@ function variables(e:ReturnType<typeof experiment>):{key:string;value:Simulation
 }
 export function createRun(db:DatabaseSync,world:string,experimentId:string,input:RunInput) {
   return transaction(db,()=>{
-    scope(db,world,true); const e=experiment(db,world,experimentId)
+    const e=writableExperiment(db,world,experimentId)
     const {template,program:raw,...config}=input
     if(raw!==undefined&&template)fail(422,'SIM_AMBIGUOUS_PROGRAM','内联规则和模板只能选一种')
     let program:Program={rules:[]}, versionId:string|null=null, builtinKey:string|null=null
@@ -228,7 +316,8 @@ export function createRun(db:DatabaseSync,world:string,experimentId:string,input
       program_json,result_json,fingerprint,state,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,'pending',?)`)
       .run(id,world,experimentId,versionId,builtinKey,simulationEngineVersion,JSON.stringify(config),JSON.stringify(program),
         JSON.stringify(trace),fingerprint,new Date().toISOString())
-    return runDetail(db,world,experimentId,id)
+    const experimentVersion=bumpExperimentVersion(db,world,experimentId)
+    return {...runDetail(db,world,experimentId,id),experimentVersion}
   })
 }
 export function reproduceRun(db:DatabaseSync,world:string,experimentId:string,runId:string) {
@@ -239,12 +328,27 @@ export function reproduceRun(db:DatabaseSync,world:string,experimentId:string,ru
 }
 export function discardRun(db:DatabaseSync,world:string,experimentId:string,runId:string) {
   return transaction(db,()=>{
-    scope(db,world,true)
+    const e=writableExperiment(db,world,experimentId)
     const row=runRow(db,world,experimentId,runId)
     if(row.state==='accepted')fail(409,'SIM_RUN_ACCEPTED','已采纳的运行不能放弃，原审批记录会保留')
-    if(row.state==='pending')db.prepare("UPDATE simulation_runs SET state='discarded',reviewed_at=? WHERE world_id=? AND id=?")
-      .run(new Date().toISOString(),world,runId)
-    return runDetail(db,world,experimentId,runId)
+    let experimentVersion=e.version
+    if(row.state==='pending'){
+      db.prepare("UPDATE simulation_runs SET state='discarded',reviewed_at=? WHERE world_id=? AND id=?")
+        .run(new Date().toISOString(),world,runId)
+      experimentVersion=bumpExperimentVersion(db,world,experimentId)
+    }
+    return {...runDetail(db,world,experimentId,runId),experimentVersion}
+  })
+}
+export function deleteRun(db:DatabaseSync,world:string,experimentId:string,runId:string) {
+  return transaction(db,()=>{
+    const e=writableExperiment(db,world,experimentId,true)
+    const row=runRow(db,world,experimentId,runId)
+    if(row.state==='accepted')fail(409,'SIM_RUN_ACCEPTED','已采纳的运行不能删除，请保留采纳收据')
+    if(e.archivedAt!==null)fail(409,'SIM_EXPERIMENT_ARCHIVED','实验已归档，请先恢复')
+    db.prepare(`DELETE FROM simulation_runs WHERE world_id=? AND experiment_id=? AND id=?
+      AND state IN ('pending','discarded')`).run(world,experimentId,runId)
+    return {id:runId,deleted:true,experimentVersion:bumpExperimentVersion(db,world,experimentId)}
   })
 }
 export const largeRunLimit=256*1024

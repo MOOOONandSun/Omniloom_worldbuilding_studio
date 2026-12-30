@@ -57,7 +57,7 @@ export async function registerProjects(app: FastifyInstance) {
       })
     }
     if (error instanceof ProjectRequestError) {
-      return reply.code(error.status).send({ code: error.code, message: error.message })
+      return reply.code(error.status).send({ code: error.code, message: error.message, ...error.details })
     }
     if (error instanceof Error && 'statusCode' in error &&
       typeof error.statusCode === 'number' && error.statusCode >= 400 && error.statusCode < 500) {

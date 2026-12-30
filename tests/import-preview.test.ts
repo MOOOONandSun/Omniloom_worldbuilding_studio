@@ -3,7 +3,7 @@ import { mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
-import { backend, type Bundle, type Imported } from './backend-fixture.js'
+import { legacyColumns, backend, type Bundle, type Imported } from './backend-fixture.js'
 import { createApp } from '../src/server/app.js'
 import { limits } from '../src/server/recovery/project-file.js'
 import { databaseGenerationHeader as generation } from '../src/shared/backups.js'
@@ -17,6 +17,7 @@ it('只读目标库可演练旧版迁移，预览只给摘要，正式导入重�
   await project.doc('保密正文 [[资料:' + project.a.id + ']]')
   const file = await api.read<Bundle>(project.root + '/export')
   const old = structuredClone(file)
+  legacyColumns(old)
   old.version = 6
   old.schemaVersion = 8
   delete old.data.attachments
@@ -28,7 +29,7 @@ it('只读目标库可演练旧版迁移，预览只给摘要，正式导入重�
   for (const source of [old, file]) {
     const summary = await api.write(preview, Buffer.from(JSON.stringify(source)), 200)
     expect(summary).toEqual({
-      name: project.row.name, version: source.version, schemaVersion: 9, sourceSchemaVersion: source.schemaVersion, counts,
+      name: project.row.name, version: source.version, schemaVersion: 10, sourceSchemaVersion: source.schemaVersion, counts,
     })
   }
   api.db.exec('PRAGMA query_only=OFF')
@@ -43,7 +44,7 @@ it('只读目标库可演练旧版迁移，预览只给摘要，正式导入重�
   expect(changes()).toBe(before)
   const imported = await api.write<Imported>('/projects/import', old)
   expect(imported).toEqual({
-    projectId: expect.any(String), mainBranchId: expect.any(String), name: project.row.name, schemaVersion: 9, counts,
+    projectId: expect.any(String), mainBranchId: expect.any(String), name: project.row.name, schemaVersion: 10, counts,
   })
   expect(imported.projectId).not.toBe(project.row.id)
 })
@@ -83,7 +84,7 @@ it('独立空间的二进制演练沿用认证、同源、写头、代次及字�
     expect(readdirSync(spacesDir)).toEqual([])
     const ok = await send({ [generation]: gen })
     expect(ok.statusCode, ok.body).toBe(200)
-    expect(ok.json()).toMatchObject({ name: project.row.name, version: 7, counts: { documents: 0 } })
+    expect(ok.json()).toMatchObject({ name: project.row.name, version: 8, counts: { documents: 0 } })
     expect(readdirSync(spacesDir)).toEqual([])
     const projects = await app.inject({ url: '/api/projects', headers: { host, cookie } })
     expect(projects.headers[generation]).toBe(gen)

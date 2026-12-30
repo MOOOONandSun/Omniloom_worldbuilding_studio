@@ -9,7 +9,7 @@ import type {
   CalendarImpact, CreateCalendar, CreateEra, UpdateCalendar, UpdateEra,
 } from '../../shared/calendar.js'
 import { projectIdSchema, projectWriteHeader } from '../../shared/projects.js'
-import type { CalendarEra, CalendarLevel, WorldCalendar } from '../../shared/projects.js'
+import type { CalendarEra, CalendarLevel, FactValue, WorldCalendar } from '../../shared/projects.js'
 import {
   canSplit, canonStatusSchema, factWriteSchema, parseTick, precisionSchema, relationPatchSchema,
   relationTypeSchema, relationWriteSchema, sequenceSchema, tickSchema,
@@ -17,6 +17,7 @@ import {
 import type {
   Boundary, FactWrite, RelationPatch, RelationType, RelationTypeWrite, RelationWrite,
 } from '../../shared/time.js'
+import { requireBranch } from '../history/statements.js'
 import { ProjectRequestError } from '../projects/store.js'
 import { commitRevision } from '../storage/index.js'
 import { transaction } from '../storage/migrations.js'
@@ -54,9 +55,7 @@ function projectScope(db: DatabaseSync, worldId: string) {
 
 function entityScope(db: DatabaseSync, worldId: string, entityId: string, selectedBranch?: string) {
   const project = projectScope(db, worldId)
-  if (selectedBranch && !db.prepare('SELECT 1 FROM branches WHERE world_id=? AND id=?').get(worldId,selectedBranch)) {
-    throw new ProjectRequestError(404, 'BRANCH_NOT_FOUND', '找不到这个世界观的世界线')
-  }
+  if (selectedBranch) requireBranch(db, worldId, selectedBranch, true)
   const entity = db.prepare('SELECT type_id, archived_at FROM entities WHERE world_id = ? AND id = ?').get(worldId, entityId)
   if (!entity) throw new ProjectRequestError(404, 'ENTITY_NOT_FOUND', '该项目中找不到指定实体')
   return {
@@ -83,7 +82,7 @@ function requireEntity(db: DatabaseSync, worldId: string, id: string) {
   }
 }
 
-function requireField(db: DatabaseSync, worldId: string, entityId: string, fieldId: string, value: FactWrite['value']) {
+function requireField(db: DatabaseSync, worldId: string, entityId: string, fieldId: string, value: FactValue) {
   const field = db.prepare(`SELECT f.value_kind FROM field_definitions AS f
     JOIN entities AS e ON e.world_id = f.world_id
     WHERE f.world_id = ? AND e.id = ? AND f.id = ? AND f.temporal_mode = 'dynamic'
@@ -98,7 +97,7 @@ function requireField(db: DatabaseSync, worldId: string, entityId: string, field
 }
 
 function resolveQuickDynamicField(
-  db: DatabaseSync, worldId: string, entityId: string, typeId: string, fieldKey: string, value: FactWrite['value'],
+  db: DatabaseSync, worldId: string, entityId: string, typeId: string, fieldKey: string, value: FactValue,
 ) {
   const existing = db.prepare(`SELECT f.id, f.value_kind, f.temporal_mode
     FROM field_definitions AS f
@@ -136,6 +135,14 @@ export function writeFact(db: DatabaseSync, worldId: string, entityId: string, i
   return transaction(db, () => {
     const scope = entityScope(db, worldId, entityId, branchId)
     validateWritable(scope, input.expectedRevision)
+    function currentFact(factId: string) {
+      const previous = readEditableFact(db, worldId, scope.branchId, entityId, factId)
+      if (!previous) throw new ProjectRequestError(404, 'TIME_FACT_NOT_FOUND', '找不到此实体的当前动态事实')
+      return previous
+    }
+    if (input.operation === 'retire') {
+      return commitRevision(db, { worldId, reason: '移除动态事实', retireFactIds: [currentFact(input.factId).id] })
+    }
     const base = { entityId, branchId: scope.branchId, source: input.source, canonStatus: input.canonStatus, value: input.value }
     if (input.operation === 'add') {
       requireField(db, worldId, entityId, input.fieldId, input.value)
@@ -156,8 +163,7 @@ export function writeFact(db: DatabaseSync, worldId: string, entityId: string, i
       return { ...committed, fieldId, createdField }
     }
 
-    const previous = readEditableFact(db, worldId, scope.branchId, entityId, input.factId)
-    if (!previous) throw new ProjectRequestError(404, 'TIME_FACT_NOT_FOUND', '找不到此实体的当前动态事实')
+    const previous = currentFact(input.factId)
     requireField(db, worldId, entityId, previous.fieldId, input.value)
     const replacement = { ...base, fieldId: previous.fieldId, from: previous.from, to: previous.to }
     const revision = { worldId, retireFactIds: [previous.id] }
