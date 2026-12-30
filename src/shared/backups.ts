@@ -14,6 +14,7 @@ export interface BackupList {
   available: boolean
   entries: BackupRecord[]
   unreadable: number
+  unreadableIds?: string[]
 }
 
 export interface BackupProject {

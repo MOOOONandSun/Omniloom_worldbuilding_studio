@@ -1,9 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto'
 import fs, {
-  existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync,
+  existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync,
   renameSync, writeFileSync, openSync, closeSync, readSync, writeSync,
 } from 'node:fs'
-import { basename, dirname, join } from 'node:path'
+import { basename, dirname, join, relative } from 'node:path'
 import { tmpdir } from 'node:os'
 import { DatabaseSync } from 'node:sqlite'
 import { z } from 'zod'
@@ -51,9 +51,11 @@ function digest(input: string | Uint8Array) {
   return createHash('sha256').update(input).digest('hex')
 }
 
-function checksumFile(source: string, destination?: string) {
-  const input = openSync(source, 'r')
+export function checksumFile(source: string, destination?: string) {
+  const input = openSync(source, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0))
   try {
+    const file = fs.fstatSync(input)
+    if (!file.isFile() || file.nlink !== 1) rejectBackup('备份文件须为独立的普通文件')
     const output = destination === undefined ? undefined : openSync(destination, 'wx', 0o600)
     try {
       const hash = createHash('sha256')
@@ -223,7 +225,7 @@ function inventory(db: DatabaseSync): BackupProject[] {
   `).all() as unknown as BackupProject[]
 }
 
-function fingerprint(db: DatabaseSync) {
+export function fingerprint(db: DatabaseSync, worldId?: string) {
   const hash = createHash('sha256')
   for (const table of tables) {
     hash.update(table)
@@ -241,50 +243,66 @@ function fingerprint(db: DatabaseSync) {
       : table === 'worldline_forks' ? 'world_id, branch_id'
       : table === 'novel_scene_entities' ? 'world_id, scene_id, position'
       : table === 'simulation_outputs' ? 'world_id, run_id, ordinal' : 'id'
-    for (const row of db.prepare(`SELECT * FROM ${table} ORDER BY ${order}`).iterate()) {
+    const where = worldId === undefined ? '' : table === 'worlds' ? ' WHERE id=?' : ' WHERE world_id=?'
+    for (const row of db.prepare(`SELECT * FROM ${table}${where} ORDER BY ${order}`).iterate(...(worldId === undefined ? [] : [worldId]))) {
       hash.update(JSON.stringify(row))
     }
   }
   return hash.digest('hex')
 }
 
-function directory(db: DatabaseSync) {
+export function backupDirectory(db: DatabaseSync, create = true) {
   const path = db.location()
   if (!path) throw new ProjectRequestError(409, 'MEMORY_DATABASE', '内存库无法建立持久备份')
-  const parent = join(dirname(path), 'backups')
+  const base = dirname(path)
+  if (!lstatSync(base).isDirectory()) rejectBackup('备份目录不可用')
+  const parent = join(realpathSync.native(base), 'backups')
   const root = join(parent, digest(basename(path)))
   for (const folder of [parent, root]) {
-    if (!existsSync(folder)) mkdirSync(folder, { mode: 0o700 })
+    if (!lstatSync(folder, { throwIfNoEntry: false })) {
+      if (!create) throw new ProjectRequestError(404, 'BACKUP_NOT_FOUND', '找不到该备份')
+      mkdirSync(folder, { mode: 0o700 })
+    }
     const stat = lstatSync(folder)
-    if (!stat.isDirectory() || stat.isSymbolicLink()) rejectBackup('备份目录不可用')
+    if (!stat.isDirectory() || stat.isSymbolicLink() || relative(folder, realpathSync.native(folder)) !== '') {
+      rejectBackup('备份目录不可用')
+    }
   }
   return root
 }
 
-function readManifest(root: string, id: string) {
+export function readManifest(root: string, id: string) {
   if (!z.uuid().safeParse(id).success) rejectBackup('备份编号无效')
   const folder = join(root, id)
   const file = join(folder, 'manifest.json')
-  if (!lstatSync(folder).isDirectory() || !lstatSync(file).isFile()) rejectBackup('备份清单不可用')
+  if (!lstatSync(folder).isDirectory()) rejectBackup('备份清单不可用')
+  const stat = lstatSync(file)
+  if (!stat.isFile() || stat.nlink !== 1 || stat.size > 64 * 1024) rejectBackup('备份清单不可用')
   const parsed = manifestSchema.safeParse(JSON.parse(readFileSync(file, 'utf8')))
   if (!parsed.success || parsed.data.id !== id) rejectBackup('备份身份或格式版本错误')
   return parsed.data
 }
 
-export function listBackups(db: DatabaseSync): BackupList {
-  if (!db.location()) return { available: false, entries: [], unreadable: 0 }
-  const root = directory(db)
+export function listBackups(db: DatabaseSync): BackupList & { unreadableIds: string[] } {
+  if (!db.location()) return { available: false, entries: [], unreadable: 0, unreadableIds: [] }
+  const root = backupDirectory(db)
   const entries: BackupRecord[] = []
-  let unreadable = 0
+  const unreadableIds: string[] = []
   for (const id of readdirSync(root)) {
     if (!z.uuid().safeParse(id).success) continue
     try {
-      entries.push(readManifest(root, id))
+      const record = readManifest(root, id)
+      const file = lstatSync(join(root, id, 'snapshot.sqlite'))
+      if (!file.isFile() || file.nlink !== 1 || file.size !== record.bytes) rejectBackup('备份文件异常')
+      entries.push(record)
     } catch {
-      unreadable++
+      unreadableIds.push(id)
     }
   }
-  return { available: true, entries: entries.sort((a, b) => b.createdAt.localeCompare(a.createdAt)), unreadable }
+  return {
+    available: true, entries: entries.sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+    unreadable: unreadableIds.length, unreadableIds: unreadableIds.sort(),
+  }
 }
 
 // Finalizers must preserve the transaction outcome, including any original error.
@@ -310,7 +328,7 @@ function inspect<T>(
 }
 
 export function createBackup(db: DatabaseSync, kind: BackupRecord['kind'] = 'manual') {
-  const root = directory(db)
+  const root = backupDirectory(db)
   const id = randomUUID()
   const stage = mkdtempSync(join(root, '.pending-'))
   const file = join(stage, 'snapshot.sqlite')
@@ -339,7 +357,7 @@ function withSnapshot<T>(db: DatabaseSync, id: string, action: (
 ) => T) {
   const temp = mkdtempSync(join(tmpdir(), 'omniloom-verify-'))
   try {
-    const root = directory(db)
+    const root = backupDirectory(db)
     const backup = readManifest(root, id)
     const source = join(root, id, 'snapshot.sqlite')
     if (!lstatSync(source).isFile() || ['-wal', '-shm', '-journal'].some(suffix => existsSync(source + suffix))) {
