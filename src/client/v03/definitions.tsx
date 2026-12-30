@@ -2,7 +2,7 @@ import { useState } from 'react'
 import type { FieldDefinition, NamedDefinition, ProjectOverview } from '../../shared/projects'
 import type { KnowledgeGraph } from '../../shared/history'
 import type { RelationType } from '../../shared/time'
-import { request } from '../api'
+import { request, RequestError } from '../api'
 import { ConfirmDialog } from '../guide'
 import type { ConfirmRequest } from '../guide'
 import type { Run } from '../main'
@@ -10,9 +10,11 @@ import { describe } from '../entity'
 import { useRemote } from '../history/common'
 import { dependencyCountLabels, fieldLabel } from './types'
 import type { DefinitionDependencies } from './types'
+import { extractErrorCounts } from '../v11/types'
 import './v03.css'
+import '../v11/v11.css'
 
-type Kind = 'type' | 'field' | 'relationType'
+type Kind = 'type' | 'component' | 'field' | 'relationType'
 
 function formatCounts(counts: Record<string, number>) {
   const entries = Object.entries(counts).filter(([, n]) => n > 0)
@@ -55,10 +57,18 @@ export function DefinitionsManager({
       if (editing.kind === 'relationType' && !editing.symmetric) {
         payload.inverseLabel = editing.inverseLabel.trim() || null
       }
-      await request(`${root}/definitions/${editing.kind}/${editing.id}`, 'PATCH', payload)
-      setEditing(undefined)
-      await onRefreshOverview()
-      if (editing.kind === 'relationType') graph.refresh()
+      try {
+        await request(`${root}/definitions/${editing.kind}/${editing.id}`, 'PATCH', payload)
+        setEditing(undefined)
+        await onRefreshOverview()
+        if (editing.kind === 'relationType') graph.refresh()
+      } catch (err) {
+        if (err instanceof RequestError && err.code === 'DEFINITION_CHANGED') {
+          await onRefreshOverview()
+          if (editing.kind === 'relationType') graph.refresh()
+        }
+        throw err
+      }
     }, '名称已更新')
   }
 
@@ -70,14 +80,24 @@ export function DefinitionsManager({
       confirmLabel: '确认删除',
       cancelLabel: '取消',
       onConfirm: () => run(async () => {
-        await request(`${root}/definitions/${kind}/${id}`, 'DELETE')
-        setDeps(prev => {
-          const next = { ...prev }
-          delete next[kind + ':' + id]
-          return next
-        })
-        await onRefreshOverview()
-        if (kind === 'relationType') graph.refresh()
+        try {
+          await request(`${root}/definitions/${kind}/${id}`, 'DELETE')
+          setDeps(prev => {
+            const next = { ...prev }
+            delete next[kind + ':' + id]
+            return next
+          })
+          await onRefreshOverview()
+          if (kind === 'relationType') graph.refresh()
+        } catch (err) {
+          if (err instanceof RequestError && err.code === 'DEFINITION_IN_USE') {
+            const counts = extractErrorCounts(err)
+            if (counts) {
+              setDeps(prev => ({ ...prev, [kind + ':' + id]: { id, counts, canDelete: false } }))
+            }
+          }
+          throw err
+        }
       }, '定义已删除'),
     })
   }
@@ -137,7 +157,7 @@ export function DefinitionsManager({
         <button type="button" className="quiet" onClick={() => checkDeps(kind, id)}>检查引用</button>
         <button
           type="button"
-          className="quiet"
+          className="v11-danger-btn"
           disabled={dep ? !dep.canDelete : false}
           title={dep && !dep.canDelete ? '仍被使用，不能删除' : '删除此定义'}
           onClick={() => removeDefinition(kind, id, displayName)}
@@ -152,6 +172,9 @@ export function DefinitionsManager({
       <div className="v03-tabs" role="tablist" aria-label="定义类别">
         <button type="button" role="tab" aria-selected={tab === 'type'} onClick={() => setTab('type')}>
           主类型（{overview.types.length}）
+        </button>
+        <button type="button" role="tab" aria-selected={tab === 'component'} onClick={() => setTab('component')}>
+          扩展组件（{overview.components.length}）
         </button>
         <button type="button" role="tab" aria-selected={tab === 'field'} onClick={() => setTab('field')}>
           字段（{overview.fields.length}）
@@ -170,6 +193,15 @@ export function DefinitionsManager({
         `${overview.entities.filter(e => e.typeId === t.id).length} 份资料 · ${overview.fields.filter(f => f.owner.kind === 'type' && f.owner.id === t.id).length} 个字段`,
       ))}
     </ul> : <p>暂无主类型。</p>)}
+
+    {tab === 'component' && (overview.components.length ? <ul className="v03-list">
+      {overview.components.map((c: NamedDefinition) => renderRow(
+        'component',
+        c.id,
+        c.name,
+        `${overview.entities.filter(e => e.componentIds.includes(c.id)).length} 份已绑定资料 · ${overview.fields.filter(f => f.owner.kind === 'component' && f.owner.id === c.id).length} 个字段`,
+      ))}
+    </ul> : <p>暂无扩展组件。</p>)}
 
     {tab === 'field' && (overview.fields.length ? <ul className="v03-list">
       {overview.fields.map(f => renderRow(

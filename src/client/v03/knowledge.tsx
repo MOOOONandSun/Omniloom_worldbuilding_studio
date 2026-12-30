@@ -10,7 +10,10 @@ import { CalendarDateInput, defaultPrecision } from '../time/date-input'
 import { RemoteStatus, statusLabels, timeText, useRemote } from '../history/common'
 import { attitudeLabels } from './types'
 import type { KnowledgeAttitude, KnowledgeList, KnowledgeRecord } from './types'
+import { SingleTrashPurgeDialog } from '../v11/trash-panel'
+import type { SinglePurgeTarget } from '../v11/trash-panel'
 import './v03.css'
+import '../v11/v11.css'
 
 const attitudes: KnowledgeAttitude[] = ['believes', 'doubts', 'rejects', 'unknown']
 
@@ -22,7 +25,7 @@ const attitudeClass: Record<KnowledgeAttitude, string> = {
 }
 
 export function KnowledgeView({
-  root, branchId, branchName, overview, calendar, pro, readOnly, onOpenEntity, onOpenEvent, run,
+  root, branchId, branchName, overview, calendar, pro, readOnly, onOpenEntity, onOpenEvent, onOpenWorldTrash, run,
 }: {
   root: string
   branchId: string
@@ -33,6 +36,7 @@ export function KnowledgeView({
   readOnly: boolean
   onOpenEntity: (id: string) => void
   onOpenEvent: (id: string) => void
+  onOpenWorldTrash?: () => void
   run: Run
 }) {
   const [refreshKey, setRefreshKey] = useState(0)
@@ -40,6 +44,7 @@ export function KnowledgeView({
   const [statusFilter, setStatusFilter] = useState<'' | CanonStatus>('')
   const [showTrash, setShowTrash] = useState(false)
   const [filterByTime, setFilterByTime] = useState(false)
+  const [purgeTarget, setPurgeTarget] = useState<SinglePurgeTarget>()
   const [viewDate, setViewDate] = useState<{ tick: number | null; precision: number; error?: string }>({
     tick: 0, precision: defaultPrecision(calendar),
   })
@@ -251,6 +256,11 @@ export function KnowledgeView({
           <button type="button" className="quiet" onClick={() => toggleDeleted(r, !r.archivedAt)}>
             {r.archivedAt ? '恢复' : '删除'}
           </button>
+          {r.archivedAt && (
+            <button type="button" className="v11-danger-btn" onClick={() => setPurgeTarget({ kind: 'knowledge', id: r.id, title: r.claim.slice(0, 60) })}>
+              彻底删除
+            </button>
+          )}
         </div>}
       </div>
 
@@ -447,5 +457,13 @@ export function KnowledgeView({
         <ul className="v03-list">{listRemote.value.timePending.map(renderCard)}</ul>
       </section>}
     </>}
+    <SingleTrashPurgeDialog
+      root={root}
+      target={purgeTarget}
+      pro={pro}
+      onClose={() => setPurgeTarget(undefined)}
+      onOpenWorldTrash={onOpenWorldTrash}
+      onPurged={() => setRefreshKey(k => k + 1)}
+    />
   </section>
 }

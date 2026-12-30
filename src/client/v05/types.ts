@@ -304,7 +304,7 @@ export function friendlyTransferError(
     case 'INVALID_PROJECT_IMPORT':
       return {
         summary: clean || (context === 'preview' ? '单世界 JSON 文件检查未通过，未修改任何世界观。' : '单世界 JSON 文件校验未通过，未新增世界观。'),
-        hint: '请确认文件未截断、未被手动改坏，且版本为受支持的织界单世界导出文件（v1–v7）。原文件不会被修改。',
+        hint: '请确认文件未截断、未被手动改坏，且版本为受支持的织界单世界导出文件（v1–v8）。原文件不会被修改。',
       }
     case 'LOCAL_EXPORT_REQUIRED':
       return {
@@ -325,6 +325,27 @@ export function friendlyTransferError(
       return {
         summary: clean || '所选整库备份校验失败，原数据库保持不变。',
         hint: '请核对备份文件完整性，或改选其他可用备份。',
+      }
+    case 'UNSAFE_BACKUP':
+      return {
+        summary: clean || '备份目录含链接、未知文件或无法安全读取的内容，已中止删除。',
+        hint: '系统拒绝递归强删非标准目录，请手动核对本机备份目录。',
+      }
+    case 'BACKUP_DELETE_FAILED':
+      return {
+        summary: clean || '备份删除未能完整结束（可能文件被占用或中途中断）。',
+        hint: '请先刷新备份列表并核对磁盘剩余文件，不要盲目重复删除。',
+      }
+    case 'BACKUP_NOT_FOUND':
+      return {
+        summary: clean || '找不到该备份目录，可能已在其他页面删除。',
+        hint: '请刷新备份列表核对最新状态。',
+      }
+    case 'PURGE_STALE':
+    case 'PURGE_CONFIRMATION':
+      return {
+        summary: clean || '清理范围或数据状态已发生变化，原确认已失效。',
+        hint: '请重新预览并确认后再提交。',
       }
     case 'PUBLIC_MODE_DISABLED':
       return {
@@ -356,6 +377,10 @@ export function friendlyAttachmentError(code: string, message: string): string {
       return '所属内容已在回收站中，请先恢复后再上传或修改附件。'
     case 'ATTACHMENT_ARCHIVED':
       return '该附件已在回收站中，请先恢复后再查看正文或编辑信息。'
+    case 'ATTACHMENT_NOT_ARCHIVED':
+      return '该附件仍在使用中，请先移入回收站后再彻底删除。'
+    case 'PURGE_STALE':
+      return '回收站文件已发生变化，原清空预览已失效，请重新预览后再确认。'
     case 'PROJECT_ARCHIVED':
       return '当前世界观已在回收站中，请先恢复世界观后再修改附件。'
     case 'INVALID_ATTACHMENT_NAME':

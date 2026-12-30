@@ -39,6 +39,9 @@ import type { V04Capabilities } from './v04/types'
 import { probeV05Capabilities } from './v05/api'
 import { AttachmentsLibraryView, OwnerAttachments, SlotImageControl } from './v05/attachments'
 import type { V05Capabilities } from './v05/types'
+import { SingleTrashPurgeDialog, WorldTrashView } from './v11/trash-panel'
+import type { SinglePurgeTarget } from './v11/trash-panel'
+import './v11/v11.css'
 
 export interface WorkspaceNavigation {
   hasUnsaved: () => boolean
@@ -50,13 +53,14 @@ export interface WorkspaceNavigation {
 const empty = { kind: 'type' as 'type' | 'component', name: '' }
 const field: Omit<DefineField, 'owner'> = { key: '', valueKind: 'text', cardinality: 'single', temporalMode: 'static' }
 
-function NavIcon({ name }: { name: 'schema' | 'documents' | 'events' | 'calendar' | 'attachments' | HistorySection | V03Section | 'simulation' }) {
+function NavIcon({ name }: { name: 'schema' | 'documents' | 'events' | 'calendar' | 'attachments' | 'trash' | HistorySection | V03Section | 'simulation' }) {
   const paths: Record<typeof name, string> = {
     schema: 'M4 6h16M4 12h10M4 18h14M18 11v6M15 14h6',
     documents: 'M6 3h9l4 4v14H6ZM15 3v4h4M9 11h6M9 15h6',
     events: 'M12 3l2.6 5.4L20 9.2l-4 3.9.9 5.5L12 16l-4.9 2.6.9-5.5-4-3.9 5.4-.8Z',
     calendar: 'M4 7h16v13H4ZM8 3v4M16 3v4M4 11h16M9 15h2M13 15h2',
     attachments: 'M21 11.5l-8.4 8.4a5 5 0 0 1-7.1-7.1l9.2-9.2a3.3 3.3 0 0 1 4.7 4.7l-9.2 9.2a1.7 1.7 0 0 1-2.4-2.4l8.4-8.4',
+    trash: 'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5',
     timeline: 'M6 4v16M6 8h12M6 14h9M6 20h14',
     graph: 'M6 12a2.5 2.5 0 1 0 0 .1ZM18 6a2.5 2.5 0 1 0 0 .1ZM18 18a2.5 2.5 0 1 0 0 .1ZM8.3 10.9l7.4-3.8M8.3 13.1l7.4 3.8',
     checks: 'M12 3l8 4v5c0 4.8-3.4 8-8 9-4.6-1-8-4.2-8-9V7ZM9 12l2 2 4-4',
@@ -72,12 +76,13 @@ function NavIcon({ name }: { name: 'schema' | 'documents' | 'events' | 'calendar
 }
 
 export function Workspace({
-  initial, initialRoute, pro, publicMode = false, theme, onToggleTheme, onSetPro, run, leave, onRouteChange, onProjectUpdated, navigation,
+  initial, initialRoute, pro, publicMode = false, restoredElsewhere = false, theme, onToggleTheme, onSetPro, run, leave, onRouteChange, onProjectUpdated, navigation,
 }: {
   initial: ProjectOverview
   initialRoute?: WorkspaceRoute
   pro: boolean
   publicMode?: boolean
+  restoredElsewhere?: boolean
   theme: 'light' | 'dark'
   onToggleTheme: () => void
   onSetPro: (pro: boolean) => void
@@ -112,6 +117,8 @@ export function Workspace({
     id: project.mainBranchId,
     name: '主线',
     isMain: true,
+    version: 1,
+    archivedAt: null,
     parentId: null,
     forkTick: null,
     basisRevision: null,
@@ -126,7 +133,11 @@ export function Workspace({
   const [v05Capabilities, setV05Capabilities] = useState<V05Capabilities>()
   const [v05Ready, setV05Ready] = useState(false)
   const [attachmentsVersion, setAttachmentsVersion] = useState(0)
-  const [branches, setBranches] = useState<WorldlineBranch[]>([fallbackMainBranch])
+  const [allBranches, setAllBranches] = useState<WorldlineBranch[]>([fallbackMainBranch])
+  const branches = useMemo(() => {
+    const active = allBranches.filter(b => !b.archivedAt)
+    return active.length ? active : [fallbackMainBranch]
+  }, [allBranches])
   const branchKey = 'branch.' + project.id
   const [selectedBranchId, setSelectedBranchId] = useState<string>(() => remember(branchKey) ?? project.mainBranchId)
   const activeBranch = branches.find(b => b.id === selectedBranchId) ?? branches.find(b => b.isMain) ?? fallbackMainBranch
@@ -134,8 +145,8 @@ export function Workspace({
   const activeBranchRoot = isForkBranch ? `${root}/v03/branches/${activeBranch.id}` : root
 
   async function refreshBranches() {
-    const list = await request<WorldlineBranch[]>(root + '/v03/branches')
-    if (list.length) setBranches(list)
+    const list = await request<WorldlineBranch[]>(root + '/v03/branches?includeDeleted=1')
+    if (list.length) setAllBranches(list)
   }
 
   useEffect(() => {
@@ -145,13 +156,13 @@ export function Workspace({
     setV05Capabilities(undefined)
     void Promise.all([
       request<V03Capabilities>(root + '/v03/capabilities').catch(() => undefined),
-      request<WorldlineBranch[]>(root + '/v03/branches').catch(() => undefined),
+      request<WorldlineBranch[]>(root + '/v03/branches?includeDeleted=1').catch(() => undefined),
       request<V04Capabilities>(root + '/v04/capabilities').catch(() => undefined),
       probeV05Capabilities(root),
     ]).then(([caps, list, caps04, caps05]) => {
       if (!active) return
       if (caps) setCapabilities(caps)
-      if (list && list.length) setBranches(list)
+      if (list && list.length) setAllBranches(list)
       if (caps04 && caps04.api === 'omniloom-v0.4-backend') setV04Capabilities(caps04)
       if (caps05) setV05Capabilities(caps05)
       setV04Ready(true)
@@ -209,6 +220,7 @@ export function Workspace({
   const [timeDrafts, setTimeDrafts] = useState<Record<string, TimeDraft>>({})
   const [historySlot, setHistorySlot] = useState<HTMLDivElement | null>(null)
   const [confirmReq, setConfirmReq] = useState<ConfirmRequest>()
+  const [entityPurgeTarget, setEntityPurgeTarget] = useState<SinglePurgeTarget>()
   const timeNav = useRef<TimeNavigation>(null)
   const docsNav = useRef<DocumentsNavigation>(null)
   const eventsNav = useRef<EventsNavigation>(null)
@@ -217,6 +229,7 @@ export function Workspace({
 
   const d = records[page]
   const owners = [...types, ...components]
+  const effectiveOwner = owners.some(x => x.id === owner) ? owner : (owners[0]?.id ?? '')
   const infoDirty = info.name !== project.name || info.summary !== project.summary
   const schemaDirty = !!definition.name || JSON.stringify(field) !== JSON.stringify(f)
   const pending = Object.keys(records).filter(id => dirty(records[id]!))
@@ -289,6 +302,7 @@ export function Workspace({
     else if (nextPage === 'schema') onRouteChange({ section: 'schema' }, replace)
     else if (nextPage === 'calendar') onRouteChange({ section: 'calendar' }, replace)
     else if (nextPage === 'attachments') onRouteChange({ section: 'attachments' }, replace)
+    else if (nextPage === 'trash') onRouteChange({ section: 'trash' }, replace)
     else if (isHistorySection(nextPage)) onRouteChange({ section: nextPage }, replace)
     else if (isV03Section(nextPage)) {
       const id = nextPage === 'maps' ? v03Focus.mapId : nextPage === 'novels' ? v03Focus.novelId : nextPage === 'story-threads' ? v03Focus.threadId : undefined
@@ -454,6 +468,7 @@ export function Workspace({
     if (route.section === 'schema') { performGo('schema', replace, replace); return }
     if (route.section === 'calendar') { performGo('calendar', replace, replace); return }
     if (route.section === 'attachments') { performGo('attachments', replace, replace); return }
+    if (route.section === 'trash') { performGo('trash', replace, replace); return }
     if (isHistorySection(route.section)) { performGo(route.section, replace, replace); return }
     if (isV03Section(route.section)) {
       if (route.section === 'maps' && route.id) setV03Focus(prev => ({ ...prev, mapId: route.id }))
@@ -620,8 +635,46 @@ export function Workspace({
     syncOverview(next)
   }
 
+  function handleWorldTrashMutated(purgedIds?: Set<string>) {
+    if (purgedIds && purgedIds.size > 0) {
+      setRecords(prev => {
+        let changed = false
+        const next = { ...prev }
+        for (const id of purgedIds) {
+          if (id in next) { delete next[id]; changed = true }
+        }
+        return changed ? next : prev
+      })
+      setTimeDrafts(prev => {
+        let changed = false
+        const next = { ...prev }
+        for (const id of purgedIds) {
+          if (id in next) { delete next[id]; changed = true }
+        }
+        return changed ? next : prev
+      })
+      if (documentDraft?.base?.id && purgedIds.has(documentDraft.base.id)) setDocumentDraft(undefined)
+      if (eventDraft?.base?.id && purgedIds.has(eventDraft.base.id)) setEventDraft(undefined)
+      setV03Focus(prev => {
+        const next = { ...prev }
+        let changed = false
+        if (next.mapId && purgedIds.has(next.mapId)) { delete next.mapId; changed = true }
+        if (next.novelId && purgedIds.has(next.novelId)) { delete next.novelId; delete next.sceneId; changed = true }
+        if (next.sceneId && purgedIds.has(next.sceneId)) { delete next.sceneId; changed = true }
+        if (next.threadId && purgedIds.has(next.threadId)) { delete next.threadId; changed = true }
+        if (next.experimentId && purgedIds.has(next.experimentId)) { delete next.experimentId; changed = true }
+        return changed ? next : prev
+      })
+      if (purgedIds.has(pageRef.current)) performGo('about')
+    }
+    setEventsVersion(v => v + 1)
+    setAttachmentsVersion(v => v + 1)
+    void refreshOverview().catch(() => undefined)
+    void refreshBranches().catch(() => undefined)
+  }
+
   const named = (id: string) => owners.find(x => x.id === id)?.name
-  const isType = types.some(t => t.id === owner)
+  const isType = types.some(t => t.id === effectiveOwner)
 
   function saveInfo() {
     if (worldDeleted) return
@@ -665,10 +718,10 @@ export function Workspace({
   }
 
   function addField() {
-    if (worldDeleted) return
+    if (worldDeleted || !effectiveOwner) return
     run(async () => {
       if (!f.key.trim()) throw Error('请填写字段名。')
-      const result = await request<FieldDefinition>(root + '/fields', 'POST', { ...f, owner: { id: owner, kind: isType ? 'type' : 'component' } })
+      const result = await request<FieldDefinition>(root + '/fields', 'POST', { ...f, owner: { id: effectiveOwner, kind: isType ? 'type' : 'component' } })
       setP({ ...p, fields: [...p.fields, result] }); setField(field)
     }, '字段已添加')
   }
@@ -703,6 +756,7 @@ export function Workspace({
     if (v05Capabilities) {
       items.push({ id: 'view:attachments', group: '工作台视图', label: '附件与媒体库（头像/封面/文件/回收站）', keywords: 'attachment image avatar cover pdf txt', action: () => go('attachments') })
     }
+    items.push({ id: 'view:trash', group: '工作台视图', label: '世界回收站（查看与彻底清空）', keywords: 'trash purge empty delete recycle', action: () => go('trash') })
     if (v04Capabilities) {
       items.push({ id: 'view:simulation', group: '多维世界', label: '推演沙盒（规则与数值实验）', keywords: 'simulation sandbox formula rules', action: () => go('simulation') })
     }
@@ -767,6 +821,9 @@ export function Workspace({
       {v05Capabilities && <button type="button" aria-current={page === 'attachments' ? 'true' : undefined} onClick={() => go('attachments')}>
         <NavIcon name="attachments" />附件与媒体
       </button>}
+      <button type="button" aria-current={page === 'trash' ? 'true' : undefined} onClick={() => go('trash')}>
+        <NavIcon name="trash" />世界回收站
+      </button>
       <div className="nav-group-label">动态历史</div>
       {(Object.entries(historySections) as [HistorySection, string][]).map(([section, label]) =>
         <button type="button" key={section} aria-current={page === section ? 'true' : undefined} onClick={() => go(section)}>
@@ -799,10 +856,15 @@ export function Workspace({
         </section>
       })}
       {!visible.length && (query || showTrash) && <p>{query ? '无匹配资料，请清空筛选。' : '回收站中暂无已删除资料。'}</p>}
+      {showTrash && !worldDeleted && (
+        <button type="button" className="quiet" style={{ marginTop: 6 }} onClick={() => go('trash')}>
+          打开世界回收站管理 / 清空 →
+        </button>
+      )}
     </nav>
     <main>
       <div className="hero"><small>{pro ? `${project.name} / ${activeBranch.name} · ${activeCalendar.name}` : page === 'about' ? '创作空间' : project.name}</small>
-        <h1 tabIndex={-1}>{page === 'about' ? project.name : page === 'schema' ? (pro ? '类型与字段' : '专业设置') : page === 'calendar' ? '时间与历法' : page === 'attachments' ? '附件与媒体' : page === 'documents' ? '自由文档' : page === 'events' ? '事件' : page === 'simulation' ? '推演沙盒' : isHistorySection(page) ? historySections[page] : isV03Section(page) ? v03Sections[page] : title}</h1>
+        <h1 tabIndex={-1}>{page === 'about' ? project.name : page === 'schema' ? (pro ? '类型与字段' : '专业设置') : page === 'calendar' ? '时间与历法' : page === 'attachments' ? '附件与媒体' : page === 'trash' ? '世界回收站' : page === 'documents' ? '自由文档' : page === 'events' ? '事件' : page === 'simulation' ? '推演沙盒' : isHistorySection(page) ? historySections[page] : isV03Section(page) ? v03Sections[page] : title}</h1>
         {(d || (current && page !== 'documents')) && <div className="hero-meta wrap">
           {d && !worldDeleted && <button type="button" className="quiet" onClick={() => go('about')}>＋ 创建其他类别</button>}
           {current && page !== 'documents' && <em className="unsaved-badge">编辑中 · 尚未保存</em>}
@@ -823,13 +885,13 @@ export function Workspace({
         <DocumentsView active={page === 'documents'} pro={pro} readOnly={worldDeleted} projectId={project.id} root={root} branchRoot={activeBranchRoot} entities={entities}
           overview={p} calendar={activeCalendar} timeSelection={timeSelection} onTimeSelection={chooseHistoryTime}
           v05Capabilities={v05Capabilities} attachmentsRefreshToken={attachmentsVersion}
-          draft={documentDraft} setDraft={setDocumentDraft} openEntity={id => open(id)} run={routeSafeRun}
+          draft={documentDraft} setDraft={setDocumentDraft} openEntity={id => open(id)} onOpenWorldTrash={() => go('trash')} run={routeSafeRun}
           navigation={docsNav} onActiveDocChange={id => { if (pageRef.current === 'documents') onRouteChange({ section: 'docs', id }) }} />
         <EventsView key={activeBranch.id} active={page === 'events'} pro={pro} readOnly={worldDeleted} projectId={project.id} root={root} branchRoot={activeBranchRoot}
           calendar={activeCalendar} calendars={calendars} onSelectCalendar={selectCalendar}
           onOpenCalendarPanel={() => go('calendar')} entities={entities} overview={p} onOpenTimeline={() => go('timeline')}
           v05Capabilities={v05Capabilities} attachmentsRefreshToken={attachmentsVersion}
-          draft={eventDraft} setDraft={setEventDraft} openEntity={id => open(id)} run={routeSafeRun}
+          draft={eventDraft} setDraft={setEventDraft} openEntity={id => open(id)} onOpenWorldTrash={() => go('trash')} run={routeSafeRun}
           navigation={eventsNav} onActiveEventChange={id => { if (pageRef.current === 'events') onRouteChange({ section: 'events', id }) }}
           onSaved={() => setEventsVersion(v => v + 1)} onOverviewRefresh={refreshOverview} />
         {page === 'timeline' && <TimelineView key={'tl:' + activeBranch.id} {...historyProps} version={eventsVersion} />}
@@ -862,6 +924,7 @@ export function Workspace({
           readOnly={worldDeleted}
           initialMapId={v03Focus.mapId}
           onOpenEntity={open}
+          onOpenWorldTrash={() => go('trash')}
           onActiveMapChange={id => {
             setV03Focus(prev => ({ ...prev, mapId: id }))
             if (pageRef.current === 'maps') onRouteChange({ section: 'maps', id }, true)
@@ -892,6 +955,7 @@ export function Workspace({
           readOnly={worldDeleted}
           onOpenEntity={open}
           onOpenEvent={openEventById}
+          onOpenWorldTrash={() => go('trash')}
           run={run}
         />}
         {page === 'novels' && <NovelsView
@@ -911,6 +975,7 @@ export function Workspace({
           initialSceneId={v03Focus.sceneId}
           onOpenEntity={open}
           onOpenEvent={openEventById}
+          onOpenWorldTrash={() => go('trash')}
           onActiveNovelChange={id => {
             setV03Focus(prev => ({ ...prev, novelId: id }))
             if (pageRef.current === 'novels') onRouteChange({ section: 'novels', id }, true)
@@ -921,6 +986,7 @@ export function Workspace({
         {page === 'story-threads' && <StoryThreadsView
           root={root}
           branches={branches}
+          allBranches={allBranches}
           activeBranchId={activeBranch.id}
           overview={p}
           calendar={activeCalendar}
@@ -930,6 +996,7 @@ export function Workspace({
           onOpenEntity={open}
           onOpenEvent={openEventById}
           onOpenNovelScene={openNovelScene}
+          onOpenWorldTrash={() => go('trash')}
           onActiveThreadChange={id => {
             setV03Focus(prev => ({ ...prev, threadId: id }))
             if (pageRef.current === 'story-threads') onRouteChange({ section: 'story-threads', id }, true)
@@ -942,6 +1009,7 @@ export function Workspace({
           capabilitiesReady={v04Ready}
           publicMode={publicMode}
           branches={branches}
+          allBranches={allBranches}
           activeBranchId={activeBranch.id}
           overview={p}
           calendar={activeCalendar}
@@ -979,6 +1047,13 @@ export function Workspace({
           }}
           onChanged={() => setAttachmentsVersion(v => v + 1)}
         />}
+        {page === 'trash' && <WorldTrashView
+          root={root}
+          pro={pro}
+          readOnly={worldDeleted}
+          restoredElsewhere={restoredElsewhere}
+          onMutated={handleWorldTrashMutated}
+        />}
         {page === 'about' && <>
           {v05Capabilities && <SlotImageControl
             projectId={project.id}
@@ -1015,6 +1090,7 @@ export function Workspace({
             <button type="button" onClick={() => go('timeline')}><NavIcon name="timeline" /><b>历史时间线</b></button>
             <button type="button" onClick={() => go('graph')}><NavIcon name="graph" /><b>知识图谱</b></button>
             <button type="button" onClick={() => go('calendar')}><NavIcon name="calendar" /><b>时间与历法</b></button>
+            <button type="button" onClick={() => go('trash')}><NavIcon name="trash" /><b>世界回收站</b></button>
           </div>
           <details className="world-info" open={infoOpen} onToggle={e => setInfoOpen(e.currentTarget.open)}><summary>编辑世界名称与简介</summary>
             <fieldset disabled={worldDeleted}>
@@ -1060,11 +1136,11 @@ export function Workspace({
           </form>
           {!!owners.length && <>
             <hr /><h2>管理字段</h2>
-            <label>所属类型或组件<select value={owner} onChange={e => select(e.target.value)}>
+            <label>所属类型或组件<select value={effectiveOwner} onChange={e => select(e.target.value)}>
               {owners.map(x => <option key={x.id} value={x.id}>{typeName(x.id) ? '主类型' : '组件'} · {x.name}</option>)}
             </select></label>
-            {p.fields.filter(x => x.owner.id === owner).map(x => <div className="field" key={x.id}><b>{fieldLabel(x)}</b>　<small>{describe(x)}</small></div>)}
-            {!p.fields.some(x => x.owner.id === owner) && <p>尚未定义字段。</p>}
+            {p.fields.filter(x => x.owner.id === effectiveOwner).map(x => <div className="field" key={x.id}><b>{fieldLabel(x)}</b>　<small>{describe(x)}</small></div>)}
+            {!p.fields.some(x => x.owner.id === effectiveOwner) && <p>尚未定义字段。</p>}
             <form onSubmit={e => { e.preventDefault(); addField() }}>
               <fieldset disabled={worldDeleted}>
                 <div className="pair">
@@ -1121,6 +1197,16 @@ export function Workspace({
               onConfirm: () => setRecords({ ...records, [page]: { ...draft(d.latest ?? d.base), category: d.category, custom: d.custom === undefined ? undefined : '' } }),
             })}>放弃修改</button>}
             {d.base.id && !worldDeleted && <button type="button" className="actions-end" disabled={current || !!timeDrafts[page]} onClick={toggleEntityDeleted}>{d.base.archivedAt ? '恢复资料' : '删除资料'}</button>}
+            {d.base.id && d.base.archivedAt && !worldDeleted && (
+              <button
+                type="button"
+                className="v11-danger-btn"
+                disabled={current || !!timeDrafts[page]}
+                onClick={() => setEntityPurgeTarget({ kind: 'entity', id: d.base.id, title: d.base.label })}
+              >
+                彻底删除资料
+              </button>
+            )}
             {!d.base.id && <button type="button" className="actions-end" onClick={() => go('about')}>返回类别选择</button>}
           </div>
         </form>}
@@ -1195,5 +1281,13 @@ export function Workspace({
     </dialog>
     <CommandPalette open={cmdOpen} onClose={() => setCmdOpen(false)} items={commandItems} />
     <ConfirmDialog request={confirmReq} onClose={() => setConfirmReq(undefined)} />
+    <SingleTrashPurgeDialog
+      root={root}
+      target={entityPurgeTarget}
+      pro={pro}
+      onClose={() => setEntityPurgeTarget(undefined)}
+      onOpenWorldTrash={() => go('trash')}
+      onPurged={(_res, purgedIds) => handleWorldTrashMutated(purgedIds)}
+    />
   </div>
 }

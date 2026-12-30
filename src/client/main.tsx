@@ -15,7 +15,12 @@ import { BackupPanel } from './recovery/panel'
 import { describe } from './entity'
 import { buildHash, parseHash } from './router'
 import type { AppRoute, WorkspaceRoute } from './router'
+import { formatBytes } from './v05/types'
+import { previewWorldTrash, purgeWorldTrash } from './v11/api'
+import { formatErrorWithCounts } from './v11/types'
+import type { WorldPurgePreview } from './v11/types'
 import './studio.css'
+import './v11/v11.css'
 
 const storedTheme = remember('theme')
 const initialTheme: 'light' | 'dark' = storedTheme === 'dark' || storedTheme === 'light'
@@ -124,6 +129,11 @@ function Studio() {
   const [restoreVersion, setRestoreVersion] = useState(0)
   const [spaceVersion, setSpaceVersion] = useState(0)
   const [confirmReq, setConfirmReq] = useState<ConfirmRequest>()
+  const [worldPurge, setWorldPurge] = useState<{ projectId?: string; preview: WorldPurgePreview }>()
+  const [worldPurgeConfirm, setWorldPurgeConfirm] = useState('')
+  const [worldPurgeError, setWorldPurgeError] = useState('')
+  const [worldPurgeBusy, setWorldPurgeBusy] = useState(false)
+  const [worldPurgeStaleTarget, setWorldPurgeStaleTarget] = useState<{ projectId?: string }>()
   const working = useRef(false)
   const workspaceNav = useRef<WorkspaceNavigation>(null)
   const projectRef = useRef<ProjectOverview | undefined>(undefined)
@@ -200,6 +210,7 @@ function Studio() {
   }
 
   async function refreshHome(replaceHash = false) {
+    clearWorldPurge()
     await loadHomeData()
     setProject(undefined)
     setInitialInner(undefined)
@@ -210,6 +221,7 @@ function Studio() {
   const home = () => run(() => refreshHome(false))
 
   async function enter(id: string, inner: WorkspaceRoute = { section: 'about' }, replaceHash = false) {
+    clearWorldPurge()
     const overview = await request<ProjectOverview>('/' + id)
     setInitialInner(inner)
     setProject(overview)
@@ -271,6 +283,10 @@ function Studio() {
       list(undefined)
       setRestoredElsewhere(false)
       setRestoredMessage('')
+      setWorldPurge(undefined)
+      setWorldPurgeConfirm('')
+      setWorldPurgeError('')
+      setWorldPurgeStaleTarget(undefined)
       setSpaceVersion(v => v + 1)
       fail('')
       setAuthError(msg || '会话已失效，请重新输入测试邀请码。')
@@ -278,6 +294,7 @@ function Studio() {
     setRestoredHandler(msg => {
       setRestoredElsewhere(true)
       setRestoredMessage(msg || '服务已重启或整库已恢复。下方未保存的输入仍保留，请先复制再重新载入工作台。')
+      clearWorldPurge()
     })
 
     bootstrap()
@@ -315,6 +332,7 @@ function Studio() {
       if (targetScope && targetScope !== currentScope) return
       setRestoredElsewhere(true)
       setRestoredMessage('其他标签页已恢复整库。下方未保存的内容仍保留，请先复制后再重新载入工作台。')
+      clearWorldPurge()
     }
     function warn(e: BeforeUnloadEvent) {
       if (working.current || document.querySelector('[data-dirty=true]')) {
@@ -348,6 +366,10 @@ function Studio() {
         setAuthError('')
         setRestoredElsewhere(false)
         setRestoredMessage('')
+        setWorldPurge(undefined)
+        setWorldPurgeConfirm('')
+        setWorldPurgeError('')
+        setWorldPurgeStaleTarget(undefined)
         setSpaceVersion(v => v + 1)
         remember('recent', '')
         await initWorkspaceFromHash()
@@ -370,6 +392,10 @@ function Studio() {
       setAuthError('')
       setRestoredElsewhere(false)
       setRestoredMessage('')
+      setWorldPurge(undefined)
+      setWorldPurgeConfirm('')
+      setWorldPurgeError('')
+      setWorldPurgeStaleTarget(undefined)
       setSpaceVersion(v => v + 1)
       remember('recent', '')
       syncHash({ kind: 'home' }, true)
@@ -401,11 +427,75 @@ function Studio() {
     }, '世界观已创建')
   }
 
+  function clearWorldPurge() {
+    setWorldPurge(undefined)
+    setWorldPurgeConfirm('')
+    setWorldPurgeError('')
+    setWorldPurgeStaleTarget(undefined)
+  }
+
   function setWorldDeleted(world: Project, deleted: boolean) {
     run(async () => {
       const updated = await request<Project>('/' + world.id + '/archive', 'PATCH', { archived: deleted })
+      clearWorldPurge()
       list(prev => (prev ?? []).map(item => item.id === updated.id ? updated : item))
     }, deleted ? '世界观已移入回收站，可随时恢复' : '世界观已恢复')
+  }
+
+  async function openWorldPurgePreview(projectId?: string) {
+    if (worldPurgeBusy) return
+    setWorldPurgeBusy(true)
+    setWorldPurgeError('')
+    setWorldPurgeStaleTarget(undefined)
+    setWorldPurgeConfirm('')
+    try {
+      const data = await previewWorldTrash(projectId)
+      if (!data.projects.length) {
+        setWorldPurge(undefined)
+        await loadHomeData()
+        message('回收站中已没有可彻底删除的世界观。')
+        return
+      }
+      setWorldPurge({ projectId, preview: data })
+    } catch (err) {
+      setWorldPurge(undefined)
+      setWorldPurgeError(formatErrorWithCounts(err, pro, '无法获取彻底删除预览，请刷新列表后重试。'))
+    } finally {
+      setWorldPurgeBusy(false)
+    }
+  }
+
+  async function submitWorldPurge() {
+    if (!worldPurge || worldPurgeBusy || worldPurgeConfirm !== worldPurge.preview.confirm) return
+    setWorldPurgeBusy(true)
+    setWorldPurgeError('')
+    setWorldPurgeStaleTarget(undefined)
+    try {
+      const result = await purgeWorldTrash({
+        projectId: worldPurge.projectId,
+        token: worldPurge.preview.token,
+        confirm: worldPurge.preview.confirm,
+      })
+      clearWorldPurge()
+      await loadHomeData()
+      const count = result.purged.length
+      message(count === 1
+        ? `已彻底删除世界观「${result.purged[0]!.name}」`
+        : `已清空世界观回收站，共彻底删除 ${count} 座世界观`)
+    } catch (err) {
+      if (err instanceof RequestError && (err.code === 'PURGE_STALE' || err.code === 'PURGE_CONFIRMATION')) {
+        const prevTarget = { projectId: worldPurge.projectId }
+        setWorldPurge(undefined)
+        setWorldPurgeConfirm('')
+        setWorldPurgeStaleTarget(prevTarget)
+        setWorldPurgeError('回收站名单或世界内容已发生变化，已作废旧确认。请点击「重新预览」核对最新影响范围。')
+        void loadHomeData().catch(() => undefined)
+      } else {
+        setWorldPurgeError(formatErrorWithCounts(err, pro, '彻底删除未能完成，请刷新列表核对。'))
+      }
+    } finally {
+      setWorldPurgeBusy(false)
+    }
   }
 
   return <>
@@ -483,6 +573,7 @@ function Studio() {
         initialRoute={initialInner}
         pro={pro}
         publicMode={publicMode}
+        restoredElsewhere={restoredElsewhere}
         theme={theme}
         onToggleTheme={toggleTheme}
         onSetPro={setMode}
@@ -553,6 +644,71 @@ function Studio() {
             </section>}
             {!!deletedProjects.length && <details className="archived-worlds">
               <summary>回收站 · 已删除世界观（{deletedProjects.length}）</summary>
+              <div className="v11-trash-head-bar">
+                <small>已移入回收站的世界观不会影响正在创作的世界，可随时恢复或彻底删除。</small>
+                <button
+                  type="button"
+                  className="v11-danger-btn"
+                  disabled={worldPurgeBusy || busy}
+                  onClick={() => void openWorldPurgePreview(undefined)}
+                >
+                  清空世界观回收站
+                </button>
+              </div>
+              {worldPurgeError && <div role="alert" className="warning" style={{ display: 'grid', gap: 8, marginBottom: 10 }}>
+                <span>{worldPurgeError}</span>
+                <div className="wrap">
+                  {worldPurgeStaleTarget && (
+                    <button type="button" disabled={worldPurgeBusy} onClick={() => void openWorldPurgePreview(worldPurgeStaleTarget.projectId)}>
+                      重新预览
+                    </button>
+                  )}
+                  <button type="button" className="quiet" onClick={clearWorldPurge}>关闭</button>
+                </div>
+              </div>}
+              {worldPurge && (
+                <div className="v11-danger-box" role="region" aria-label="确认彻底删除世界观" style={{ marginBottom: 12 }}>
+                  <h3>{worldPurge.projectId ? '确认彻底删除世界观' : '确认清空世界观回收站'}</h3>
+                  <p>
+                    <strong>不可撤销：</strong>彻底删除将永久清除下列 {worldPurge.preview.projects.length} 座世界观内的全部资料、文档、事件、世界线、历史修订、采纳收据和附件。
+                    已创建的独立整库备份不受影响；建议在彻底删除前先在下方创建一次整库备份。
+                  </p>
+                  <ul className="v11-world-list">
+                    {worldPurge.preview.projects.map(item => (
+                      <li key={item.id}>
+                        <strong>
+                          {distinguish(projectRows, item.id)}
+                          <small style={{ marginLeft: 8, fontWeight: 400 }}>ID {item.id.slice(0, 8)}</small>
+                        </strong>
+                        <small>
+                          资料 {item.entities} 份 · 文档 {item.documents} 篇 · 事件 {item.events} 个 · 附件 {item.attachments} 件（{formatBytes(item.attachmentBytes)}）
+                        </small>
+                      </li>
+                    ))}
+                  </ul>
+                  <label>
+                    输入“{worldPurge.preview.confirm}”确认永久删除
+                    <input
+                      autoComplete="off"
+                      placeholder={worldPurge.preview.confirm}
+                      value={worldPurgeConfirm}
+                      disabled={worldPurgeBusy}
+                      onChange={e => setWorldPurgeConfirm(e.target.value)}
+                    />
+                  </label>
+                  <div className="wrap">
+                    <button
+                      type="button"
+                      className="v11-danger-solid"
+                      disabled={worldPurgeBusy || worldPurgeConfirm !== worldPurge.preview.confirm}
+                      onClick={() => void submitWorldPurge()}
+                    >
+                      {worldPurgeBusy ? '正在彻底删除…' : `确认${worldPurge.preview.confirm}`}
+                    </button>
+                    <button type="button" disabled={worldPurgeBusy} onClick={clearWorldPurge}>取消</button>
+                  </div>
+                </div>
+              )}
               {deletedProjects.map(x => <div className="project-row archived" key={x.id}>
                 <div className="archived-info">
                   <b>{distinguish(projectRows, x.id)}</b>
@@ -561,7 +717,15 @@ function Studio() {
                 </div>
                 <div className="wrap archived-actions">
                   <button type="button" onClick={() => run(() => enter(x.id))}>查看</button>
-                  <button type="button" className="primary" onClick={() => setWorldDeleted(x, false)}>恢复</button>
+                  <button type="button" className="primary" disabled={worldPurgeBusy} onClick={() => setWorldDeleted(x, false)}>恢复</button>
+                  <button
+                    type="button"
+                    className="v11-danger-btn"
+                    disabled={worldPurgeBusy || busy}
+                    onClick={() => void openWorldPurgePreview(x.id)}
+                  >
+                    彻底删除
+                  </button>
                 </div>
               </div>)}
             </details>}
@@ -574,7 +738,7 @@ function Studio() {
               restoredElsewhere={restoredElsewhere}
               run={run}
               refresh={() => refreshHome(true)}
-              onRestored={() => setRestoreVersion(v => v + 1)}
+              onRestored={() => { clearWorldPurge(); setRestoreVersion(v => v + 1) }}
               onOpenProject={id => run(() => enter(id, { section: 'about' }, false))}
             />
           </section>}

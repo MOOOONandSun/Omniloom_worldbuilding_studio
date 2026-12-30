@@ -11,7 +11,10 @@ import { nodePhaseLabels, threadKindLabels } from './types'
 import type {
   NovelOutline, NovelSummary, StoryNodePhase, StoryThread, StoryThreadDetail, StoryThreadKind, StoryThreadNode, WorldlineBranch,
 } from './types'
+import { SingleTrashPurgeDialog } from '../v11/trash-panel'
+import type { SinglePurgeTarget } from '../v11/trash-panel'
 import './v03.css'
+import '../v11/v11.css'
 
 const kinds: StoryThreadKind[] = ['storyline', 'foreshadowing', 'characterArc']
 const phases: StoryNodePhase[] = ['beat', 'plant', 'payoff', 'turningPoint']
@@ -24,11 +27,12 @@ const phasePillClass: Record<StoryNodePhase, string> = {
 }
 
 export function StoryThreadsView({
-  root, branches, activeBranchId, overview, calendar, pro, readOnly, initialThreadId,
-  onOpenEntity, onOpenEvent, onOpenNovelScene, onActiveThreadChange, run,
+  root, branches, allBranches, activeBranchId, overview, calendar, pro, readOnly, initialThreadId,
+  onOpenEntity, onOpenEvent, onOpenNovelScene, onOpenWorldTrash, onActiveThreadChange, run,
 }: {
   root: string
   branches: WorldlineBranch[]
+  allBranches?: WorldlineBranch[]
   activeBranchId: string
   overview: ProjectOverview
   calendar: WorldCalendar
@@ -38,6 +42,7 @@ export function StoryThreadsView({
   onOpenEntity: (id: string) => void
   onOpenEvent: (id: string, branchId?: string | null) => void
   onOpenNovelScene: (novelId: string, sceneId: string) => void
+  onOpenWorldTrash?: () => void
   onActiveThreadChange?: (id?: string) => void
   run: Run
 }) {
@@ -48,6 +53,7 @@ export function StoryThreadsView({
   const [branchFilter, setBranchFilter] = useState('')
   const [selectedThreadId, setSelectedThreadId] = useState(initialThreadId ?? '')
   const [confirmReq, setConfirmReq] = useState<ConfirmRequest>()
+  const [purgeTarget, setPurgeTarget] = useState<SinglePurgeTarget>()
 
   // Create/Edit Thread
   const [creatingThread, setCreatingThread] = useState(false)
@@ -118,7 +124,12 @@ export function StoryThreadsView({
   const nodeEvents = useRemote<EventSummary[]>(nodeOpen ? nodeEventsUrl : '', refreshKey)
 
   const activeEntities = overview.entities.filter(e => !e.archivedAt)
-  const branchName = (id: string | null) => branches.find(b => b.id === id)?.name ?? '未限定世界线'
+  const branchName = (id: string | null) => {
+    if (!id) return '未限定世界线'
+    const found = (allBranches ?? branches).find(b => b.id === id)
+    if (!found) return '未知世界线'
+    return found.archivedAt ? `${found.name}（已删除）` : found.name
+  }
   const novelTitle = (id: string | null) => novelsRemote.value?.find(n => n.id === id)?.title
   const sceneMeta = (id: string | null) => scenesFlat.find(s => s.scene.id === id)
 
@@ -334,6 +345,11 @@ export function StoryThreadsView({
               <button type="button" className="quiet" onClick={() => toggleThreadDeleted(thread, !thread.archivedAt)}>
                 {thread.archivedAt ? '恢复' : '删除'}
               </button>
+              {thread.archivedAt && (
+                <button type="button" className="v11-danger-btn" onClick={() => setPurgeTarget({ kind: 'thread', id: thread.id, title: thread.title })}>
+                  彻底删除
+                </button>
+              )}
             </div>}
           </div>
 
@@ -446,6 +462,11 @@ export function StoryThreadsView({
                     <button type="button" className="quiet" onClick={() => toggleNodeDeleted(node, !node.archivedAt)}>
                       {node.archivedAt ? '恢复' : '删除'}
                     </button>
+                    {node.archivedAt && (
+                      <button type="button" className="v11-danger-btn" onClick={() => setPurgeTarget({ kind: 'node', id: node.id, title: node.title })}>
+                        彻底删除
+                      </button>
+                    )}
                   </div>}
                 </div>
                 {node.note && <p style={{ margin: 0 }}>{node.note}</p>}
@@ -466,5 +487,16 @@ export function StoryThreadsView({
       </section>
     </div>
     <ConfirmDialog request={confirmReq} onClose={() => setConfirmReq(undefined)} />
+    <SingleTrashPurgeDialog
+      root={root}
+      target={purgeTarget}
+      pro={pro}
+      onClose={() => setPurgeTarget(undefined)}
+      onOpenWorldTrash={onOpenWorldTrash}
+      onPurged={(_res, purgedIds) => {
+        if (purgedIds.has(selectedThreadId)) setSelectedThreadId('')
+        setRefreshKey(k => k + 1)
+      }}
+    />
   </section>
 }

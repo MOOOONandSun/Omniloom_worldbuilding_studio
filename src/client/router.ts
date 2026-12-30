@@ -14,6 +14,7 @@ export type WorkspaceRoute =
   | { section: V03Section; id?: string }
   | { section: 'simulation'; id?: string }
   | { section: 'attachments' }
+  | { section: 'trash' }
 
 export type AppRoute =
   | { kind: 'home' }
@@ -58,6 +59,9 @@ export function parseHash(raw: string): AppRoute {
   if (section === 'attachments') {
     return { kind: 'world', worldId, inner: { section: 'attachments' } }
   }
+  if (section === 'trash') {
+    return { kind: 'world', worldId, inner: { section: 'trash' } }
+  }
   return { kind: 'world', worldId, inner: { section: 'about' } }
 }
 
@@ -69,6 +73,7 @@ export function buildHash(route: AppRoute): string {
     case 'schema': return base + '/schema'
     case 'calendar': return base + '/calendar'
     case 'attachments': return base + '/attachments'
+    case 'trash': return base + '/trash'
     case 'timeline': case 'graph': case 'checks': case 'revisions': return base + '/' + route.inner.section
     case 'maps': case 'worldlines': case 'knowledge': case 'novels': case 'story-threads': case 'simulation':
       return route.inner.id ? base + '/' + route.inner.section + '/' + route.inner.id : base + '/' + route.inner.section

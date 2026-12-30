@@ -14,7 +14,10 @@ import type {
 } from './types'
 import { OwnerAttachments, SlotImageControl } from '../v05/attachments'
 import type { V05Capabilities } from '../v05/types'
+import { SingleTrashPurgeDialog } from '../v11/trash-panel'
+import type { SinglePurgeTarget } from '../v11/trash-panel'
 import './v03.css'
+import '../v11/v11.css'
 
 interface SceneDraft {
   base: NovelSceneDetail
@@ -67,7 +70,7 @@ function isSceneDirty(draft?: SceneDraft) {
 export function NovelsView({
   projectId, root, branches, activeBranchId, overview, calendar, timeSelection, onTimeSelection,
   v05Capabilities, attachmentsRefreshToken,
-  pro, readOnly, initialNovelId, initialSceneId, onOpenEntity, onOpenEvent, onActiveNovelChange, onDirtyChange, run,
+  pro, readOnly, initialNovelId, initialSceneId, onOpenEntity, onOpenEvent, onOpenWorldTrash, onActiveNovelChange, onDirtyChange, run,
 }: {
   projectId: string
   root: string
@@ -85,6 +88,7 @@ export function NovelsView({
   initialSceneId?: string
   onOpenEntity: (id: string) => void
   onOpenEvent: (id: string, branchId?: string | null) => void
+  onOpenWorldTrash?: () => void
   onActiveNovelChange?: (id?: string) => void
   onDirtyChange?: (dirty: boolean) => void
   run: Run
@@ -107,6 +111,7 @@ export function NovelsView({
   const [bodyMode, setBodyMode] = useState<'edit' | 'preview'>('edit')
   const [addEntityPick, setAddEntityPick] = useState('')
   const [confirmReq, setConfirmReq] = useState<ConfirmRequest>()
+  const [purgeTarget, setPurgeTarget] = useState<SinglePurgeTarget>()
   const textareaRef = useRef<HTMLTextAreaElement>(null)
 
   const dirty = isSceneDirty(sceneDraft)
@@ -388,6 +393,11 @@ export function NovelsView({
             <button type="button" className="quiet" onClick={() => toggleNovelDeleted(outline, !outline.archivedAt)}>
               {outline.archivedAt ? '恢复' : '删除'}
             </button>
+            {outline.archivedAt && (
+              <button type="button" className="v11-danger-btn" onClick={() => setPurgeTarget({ kind: 'novel', id: outline.id, title: outline.title })}>
+                彻底删除
+              </button>
+            )}
           </div>}
         </div>
 
@@ -459,6 +469,11 @@ export function NovelsView({
                 <button type="button" className="quiet" onClick={() => toggleNodeDeleted('volumes', vol.id, vol.version, !vol.archivedAt)}>
                   {vol.archivedAt ? '复' : '删'}
                 </button>
+                {vol.archivedAt && (
+                  <button type="button" className="v11-danger-btn" onClick={() => setPurgeTarget({ kind: 'volume', id: vol.id, title: vol.title })}>
+                    彻底删
+                  </button>
+                )}
               </div>}
             </div>
             {vol.outline && <small>{vol.outline}</small>}
@@ -475,6 +490,11 @@ export function NovelsView({
                   <button type="button" className="quiet" onClick={() => toggleNodeDeleted('chapters', ch.id, ch.version, !ch.archivedAt)}>
                     {ch.archivedAt ? '复' : '删'}
                   </button>
+                  {ch.archivedAt && (
+                    <button type="button" className="v11-danger-btn" onClick={() => setPurgeTarget({ kind: 'chapter', id: ch.id, title: ch.title })}>
+                      彻底删
+                    </button>
+                  )}
                 </div>}
               </div>
               {ch.scenes.map(sc => <button
@@ -520,6 +540,11 @@ export function NovelsView({
               {!readOnly && !outline.archivedAt && <button type="button" className="quiet" onClick={() => toggleNodeDeleted('scenes', sceneDraft.base.id, sceneDraft.base.version, !sceneDraft.base.archivedAt)}>
                 {sceneDraft.base.archivedAt ? '恢复场景' : '删除场景'}
               </button>}
+              {!readOnly && !outline.archivedAt && sceneDraft.base.archivedAt && (
+                <button type="button" className="v11-danger-btn" onClick={() => setPurgeTarget({ kind: 'scene', id: sceneDraft.base.id, title: sceneDraft.base.title })}>
+                  彻底删除场景
+                </button>
+              )}
             </div>
           </div>
 
@@ -671,5 +696,19 @@ export function NovelsView({
       </section>
     </div>}
     <ConfirmDialog request={confirmReq} onClose={() => setConfirmReq(undefined)} />
+    <SingleTrashPurgeDialog
+      root={root}
+      target={purgeTarget}
+      pro={pro}
+      onClose={() => setPurgeTarget(undefined)}
+      onOpenWorldTrash={onOpenWorldTrash}
+      onPurged={(_res, purgedIds) => {
+        if (purgedIds.has(selectedNovelId)) setSelectedNovelId('')
+        if (sceneDraft && (purgedIds.has(sceneDraft.base.id) || purgedIds.has(sceneDraft.base.novelId))) {
+          setSceneDraft(undefined)
+        }
+        setRefreshKey(k => k + 1)
+      }}
+    />
   </section>
 }
