@@ -7,7 +7,8 @@ import { saveEvent } from '../events/store.js'
 import { applyStatements, fail, omitRecordId, scope, signature } from '../history/statements.js'
 import { transaction } from '../storage/migrations.js'
 import { execute } from './engine.js'
-import { boundField, experiment, outputReceipt, readPossibleFacts, runDetail, scalarOf } from './store.js'
+import { boundField, bumpExperimentVersion, experiment, outputReceipt, readPossibleFacts, runDetail, scalarOf,
+  writableExperiment } from './store.js'
 
 const known=(tick:number):Boundary=>({kind:'known',tick,precision:0})
 function typed(value:SimulationScalar):FactValue {
@@ -15,7 +16,8 @@ function typed(value:SimulationScalar):FactValue {
   if(typeof value==='boolean')return {kind:'boolean',value}
   return {kind:'number',value}
 }
-type Issue={code:'RUN_CLOSED'|'PROJECT_ARCHIVED'|'BASELINE_CHANGED'|'FIELD_UNAVAILABLE'|'FUTURE_FACT_CONFLICT'|'NO_WRITABLE_OUTPUT'; key?:string}
+type Issue={code:'RUN_CLOSED'|'PROJECT_ARCHIVED'|'EXPERIMENT_ARCHIVED'|'BRANCH_ARCHIVED'|
+  'BASELINE_CHANGED'|'FIELD_UNAVAILABLE'|'FUTURE_FACT_CONFLICT'|'NO_WRITABLE_OUTPUT'; key?:string}
 type StepEdit=Change&{tick:number}
 type TimelineEvent=ProjectedEvent&{tick:number}
 
@@ -31,6 +33,9 @@ function planApproval(db:DatabaseSync,world:string,experimentId:string,runId:str
   const blockers:Issue[]=[]
   if(r.state!=='pending')blockers.push({code:'RUN_CLOSED'})
   if(archivedAt)blockers.push({code:'PROJECT_ARCHIVED'})
+  if(e.archivedAt!==null)blockers.push({code:'EXPERIMENT_ARCHIVED'})
+  const branch=db.prepare('SELECT archived_at,version FROM branches WHERE world_id=? AND id=?').get(world,e.branchId)!
+  if(branch.archived_at!==null)blockers.push({code:'BRANCH_ARCHIVED'})
   const events:TimelineEvent[]=r.trace.timeline.flatMap(row=>row.events.map(event=>({...event,tick:row.tick})))
   const edits=new Map<string,StepEdit[]>()
   for(const step of r.trace.timeline)for(const change of step.changes) {
@@ -82,7 +87,7 @@ function planApproval(db:DatabaseSync,world:string,experimentId:string,runId:str
   if(r.state==='pending'&&!published.some(change=>!change.sandboxOnly)&&!events.length) {
     blockers.push({code:'NO_WRITABLE_OUTPUT'})
   }
-  const token=blockers.length?null:signature([world,e.branchId,experimentId,runId,r.fingerprint,
+  const token=blockers.length?null:signature([world,e.branchId,branch.version,experimentId,e.version,runId,r.fingerprint,
     revision,removed,added,events])
   return {dto:{runId,branchId:e.branchId,state:r.state,latestRevision:revision,
     token,blockers,changes:published,events},removed,added,events,source,reason:'采纳推演：'+e.title}
@@ -93,9 +98,9 @@ export function approvalPreview(db:DatabaseSync,world:string,experimentId:string
 }
 export function acceptRun(db:DatabaseSync,world:string,experimentId:string,runId:string,expected:number,token:string) {
   return transaction(db,()=>{
-    scope(db,world,true)
+    const e=writableExperiment(db,world,experimentId)
     const current=runDetail(db,world,experimentId,runId)
-    if(current.state==='accepted')return {runId,state:'accepted' as const,...current.receipt!}
+    if(current.state==='accepted')return {runId,state:'accepted' as const,...current.receipt!,experimentVersion:e.version}
     if(current.state!=='pending')fail(409,'SIM_RUN_CLOSED','已放弃的运行不能采纳')
     const {dto,removed,added,events,source,reason}=planApproval(db,world,experimentId,runId)
     if(dto.blockers.length)fail(409,'SIM_APPROVAL_BLOCKED','现有事实或运行状态阻止采纳，请刷新差异预览')
@@ -110,6 +115,7 @@ export function acceptRun(db:DatabaseSync,world:string,experimentId:string,runId
     }
     db.prepare("UPDATE simulation_runs SET state='accepted',accepted_revision=?,reviewed_at=? WHERE world_id=? AND id=?")
       .run(revision,new Date().toISOString(),world,runId)
-    return {runId,state:'accepted' as const,...outputReceipt(db,world,runId,revision)}
+    return {runId,state:'accepted' as const,...outputReceipt(db,world,runId,revision),
+      experimentVersion:bumpExperimentVersion(db,world,experimentId)}
   })
 }

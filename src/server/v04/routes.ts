@@ -1,14 +1,15 @@
 import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
-import { experimentCreate, experimentNote, experimentTitle, runCreate, simulationEngineVersion,
+import { experimentCreate, experimentNote, experimentPatch, experimentTitle, ruleSetPatch, runCreate, simulationEngineVersion,
   simulationLimits } from '../../shared/simulation.js'
 import { sequenceSchema } from '../../shared/time.js'
 import { scope } from '../history/statements.js'
 import { currentSchemaVersion } from '../recovery/store.js'
-import { baseParams, dbOf, id } from '../v03/core.js'
+import { archiveBody, baseParams, dbOf, id, textInt } from '../v03/core.js'
 import { acceptRun, approvalPreview } from './approval.js'
-import { createExperiment, createRuleSet, createRun, discardRun, experiment, largeRunLimit,
-  listExperiments, listRuleSets, listRuns, newRuleVersion, reproduceRun, ruleSet, ruleVersion, runDetail, templates } from './store.js'
+import { createExperiment, createRuleSet, createRun, deleteExperiment, deleteRuleSet, deleteRun, discardRun,
+  experiment, largeRunLimit, listExperiments, listRuleSets, listRuns, newRuleVersion, patchExperiment,
+  patchRuleSet, reproduceRun, ruleSet, ruleVersion, runDetail, templates } from './store.js'
 
 const experimentParams=baseParams.extend({ experimentId:id })
 const runParams=experimentParams.extend({ runId:id })
@@ -18,7 +19,8 @@ const listPage=z.strictObject({
   limit:z.coerce.number().int().min(1).max(100).default(25),
   offset:z.coerce.number().int().min(0).max(1_000_000).default(0),
 })
-const projectFilter=listPage.extend({branchId:id.optional()})
+const projectFilter=listPage.extend({branchId:id.optional(),includeDeleted:z.enum(['0','1']).optional()})
+const deleteQuery=z.strictObject({expectedVersion:textInt.pipe(sequenceSchema)})
 const createSet=z.strictObject({name:experimentTitle,summary:experimentNote.default(''),program:z.unknown()})
 const versionSet=z.strictObject({expectedVersion:sequenceSchema,program:z.unknown()})
 const approve=z.strictObject({expectedRevision:z.number().int().nonnegative(),token:z.string().regex(/^[a-f0-9]{64}$/)})
@@ -45,6 +47,14 @@ export function registerSimulation(api:FastifyInstance) {
       const {projectId,ruleSetId}=ruleParams.parse(request.params)
       return ruleSet(dbOf(request),projectId,ruleSetId,listPage.parse(request.query))
     })
+    routes.patch('/rule-sets/:ruleSetId',async request=>{
+      const {projectId,ruleSetId}=ruleParams.parse(request.params)
+      return patchRuleSet(dbOf(request),projectId,ruleSetId,ruleSetPatch.parse(request.body))
+    })
+    routes.delete('/rule-sets/:ruleSetId',async request=>{
+      const {projectId,ruleSetId}=ruleParams.parse(request.params)
+      return deleteRuleSet(dbOf(request),projectId,ruleSetId,deleteQuery.parse(request.query).expectedVersion)
+    })
     routes.post('/rule-sets/:ruleSetId/versions',options,async (request,reply)=>{
       const {projectId,ruleSetId}=ruleParams.parse(request.params), input=versionSet.parse(request.body)
       return reply.code(201).send(newRuleVersion(dbOf(request),projectId,ruleSetId,input.expectedVersion,input.program))
@@ -60,6 +70,18 @@ export function registerSimulation(api:FastifyInstance) {
       const {projectId,experimentId}=experimentParams.parse(request.params)
       return experiment(dbOf(request),projectId,experimentId)
     })
+    routes.patch(exp,async request=>{
+      const {projectId,experimentId}=experimentParams.parse(request.params)
+      return patchExperiment(dbOf(request),projectId,experimentId,experimentPatch.parse(request.body))
+    })
+    routes.patch(exp+'/archive',async request=>{
+      const {projectId,experimentId}=experimentParams.parse(request.params)
+      return patchExperiment(dbOf(request),projectId,experimentId,archiveBody.parse(request.body))
+    })
+    routes.delete(exp,async request=>{
+      const {projectId,experimentId}=experimentParams.parse(request.params)
+      return deleteExperiment(dbOf(request),projectId,experimentId,deleteQuery.parse(request.query).expectedVersion)
+    })
     routes.get(exp+'/runs',async request=>{
       const {projectId,experimentId}=experimentParams.parse(request.params)
       return listRuns(dbOf(request),projectId,experimentId,listPage.parse(request.query))
@@ -71,6 +93,11 @@ export function registerSimulation(api:FastifyInstance) {
     routes.get(run,async request=>{
       const {projectId,experimentId,runId}=runParams.parse(request.params)
       return runDetail(dbOf(request),projectId,experimentId,runId)
+    })
+    routes.delete(run,async request=>{
+      const {projectId,experimentId,runId}=runParams.parse(request.params)
+      z.strictObject({}).parse(request.query)
+      return deleteRun(dbOf(request),projectId,experimentId,runId)
     })
     routes.get(run+'/reproduce',async request=>{
       const {projectId,experimentId,runId}=runParams.parse(request.params)
