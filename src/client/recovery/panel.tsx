@@ -15,6 +15,12 @@ import {
 import type { ExportPreview, ProjectImportPreview } from '../v05/types'
 import { confirmBackupDelete, previewBackupDelete } from '../v11/api'
 import type { BackupDeletePreview } from '../v11/types'
+import {
+  classifyStorageUsageError,
+  fetchStorageUsage,
+  formatStorageFileCell,
+} from './storage-usage'
+import type { StorageUsage, StorageUsageErrorState } from './storage-usage'
 import './panel.css'
 import '../v11/v11.css'
 
@@ -120,13 +126,22 @@ export function BackupPanel({
   const backupHeadingRef = useRef<HTMLHeadingElement>(null)
   const importBusy = importMode !== 'idle'
 
+  // 12.5 Read-only storage usage state (loaded on demand when panel opens, never polled)
+  const [storageUsage, setStorageUsage] = useState<StorageUsage>()
+  const [storageLoading, setStorageLoading] = useState(false)
+  const [storageError, setStorageError] = useState<StorageUsageErrorState>()
+  const usageAbortRef = useRef<AbortController | null>(null)
+  const usageReqIdRef = useRef(0)
+
   const projectRows = useMemo(() => projects.map(p => ({ id: p.id, label: p.name })), [projects])
   const projectId = projects.some(item => item.id === selected) ? selected : projects[0]?.id
 
   useEffect(() => () => {
     exportAbortRef.current?.abort()
     importAbortRef.current?.abort()
+    usageAbortRef.current?.abort()
     importOpIdRef.current += 1
+    usageReqIdRef.current += 1
   }, [])
 
   useEffect(() => {
@@ -134,6 +149,22 @@ export function BackupPanel({
     importOpIdRef.current += 1
     importAbortRef.current?.abort()
     importAbortRef.current = null
+    exportAbortRef.current?.abort()
+    exportAbortRef.current = null
+    usageReqIdRef.current += 1
+    usageAbortRef.current?.abort()
+    usageAbortRef.current = null
+    setExporting(false)
+    setExportProgress(undefined)
+    setExportPreview(undefined)
+    setExportError(undefined)
+    setExportStatus('')
+    setStorageLoading(false)
+    setStorageUsage(undefined)
+    setStorageError({
+      kind: 'restored',
+      message: '服务已重启或整库已恢复，已清除过期的空间统计；请先保留草稿再重新载入工作台。',
+    })
     setImportMode('idle')
     setImportProgress(undefined)
     setImportPreview(undefined)
@@ -143,9 +174,45 @@ export function BackupPanel({
     setDeleteConfirm('')
   }, [restoredElsewhere])
 
+  function loadStorageUsage() {
+    if (restoredElsewhere) return
+    usageAbortRef.current?.abort()
+    const controller = new AbortController()
+    usageAbortRef.current = controller
+    const reqId = ++usageReqIdRef.current
+    setStorageLoading(true)
+    setStorageError(undefined)
+    fetchStorageUsage(controller.signal).then(
+      data => {
+        if (reqId !== usageReqIdRef.current) return
+        setStorageUsage(data)
+        setStorageError(undefined)
+        setStorageLoading(false)
+      },
+      err => {
+        if (reqId !== usageReqIdRef.current || controller.signal.aborted) return
+        const classified = classifyStorageUsageError(err)
+        setStorageUsage(undefined)
+        setStorageError(classified)
+        setStorageLoading(false)
+      },
+    )
+  }
+
+  useEffect(() => {
+    if (!panelOpen || restoredElsewhere) {
+      usageAbortRef.current?.abort()
+      usageAbortRef.current = null
+      usageReqIdRef.current += 1
+      setStorageLoading(false)
+      return
+    }
+    loadStorageUsage()
+  }, [panelOpen, restoredElsewhere])
+
   // Auto-load export preview when panel is open and selected project changes
   useEffect(() => {
-    if (!panelOpen || !projectId) {
+    if (!panelOpen || !projectId || restoredElsewhere) {
       setExportPreview(undefined)
       setPreviewUnsupported(false)
       setExportError(undefined)
@@ -179,7 +246,7 @@ export function BackupPanel({
       active = false
       controller.abort()
     }
-  }, [panelOpen, projectId, pro, previewNonce])
+  }, [panelOpen, projectId, pro, previewNonce, restoredElsewhere])
 
   function refreshExportPreview() {
     if (!projectId || previewLoading) return
@@ -493,6 +560,8 @@ export function BackupPanel({
         onRestored?.()
         await refresh()
         await reload()
+        setPreviewNonce(n => n + 1)
+        loadStorageUsage()
       } catch (err) {
         if (err instanceof RequestError && err.code === 'PREVIEW_CHANGED') {
           setConfirmation('')
@@ -500,9 +569,17 @@ export function BackupPanel({
             const refreshedPreview = await backupRequest<RestorePreview>('/' + targetBackupId + '/preview', undefined, 60_000)
             setPreview(refreshedPreview)
             setBackupNotice('当前数据库或备份内容已变化，已自动重新生成恢复预览。请重新核对范围后再确认恢复。')
-          } catch {
+          } catch (previewErr) {
             reset()
-            setBackupError({ code: 'PREVIEW_CHANGED', ...friendlyTransferError('PREVIEW_CHANGED', err.message, pro) })
+            if (previewErr instanceof RequestError) {
+              setBackupError({ code: previewErr.code, ...friendlyTransferError(previewErr.code, previewErr.message, pro, 'backup') })
+            } else {
+              setBackupError({
+                code: 'PREVIEW_CHANGED',
+                summary: '原恢复预览已失效，且重新生成恢复预览失败。',
+                hint: '请先点击「刷新备份列表」核对最新状态，再重新预览并确认恢复。',
+              })
+            }
           }
           return
         }
@@ -529,7 +606,7 @@ export function BackupPanel({
   return <details className="backup-panel" onToggle={event => {
     const open = event.currentTarget.open
     setPanelOpen(open)
-    if (open) run(reload)
+    if (open && !restoredElsewhere) run(reload)
     else reset()
   }}>
     <summary>备份、恢复与导入导出</summary>
@@ -541,14 +618,14 @@ export function BackupPanel({
           : '整库备份包含本机全部世界观及所有附件（含回收站）。恢复整库会整体替换当前全部世界与附件；单世界导入只新增独立副本。'}
       </p>
       <div className="wrap">
-        <button type="button" disabled={!backups?.available || importBusy || exporting} onClick={() => run(async () => {
+        <button type="button" disabled={!backups?.available || importBusy || exporting || restoredElsewhere} onClick={() => run(async () => {
           setResult(undefined)
           setBackupError(undefined)
           setBackupNotice('')
           await backupRequest<BackupRecord>('', {}, 180_000)
           await reload()
         }, '整库备份已创建')}>创建整库备份</button>
-        <button type="button" disabled={importBusy || exporting} onClick={() => run(reload)}>刷新备份列表</button>
+        <button type="button" disabled={importBusy || exporting || restoredElsewhere} onClick={() => run(reload)}>刷新备份列表</button>
       </div>
       {backupNotice && <p role="status" className="transfer-status">{backupNotice}</p>}
       {backupError && <div role="alert" className="warning transfer-alert">
@@ -556,7 +633,7 @@ export function BackupPanel({
         <p>{backupError.summary}</p>
         {backupError.hint && <p>{backupError.hint}</p>}
       </div>}
-      {result && <p role="status" className="transfer-status">整库恢复成功，现有 {result.projects.length} 个世界观。{pro ? `恢复前副本编号为 ${result.safety.id.slice(0, 8)}。` : '已自动留存恢复前副本。'}</p>}
+      {result && <p role="status" className="transfer-status">整库恢复成功，现有 {result.projects.length} 个世界观。{pro ? `安全副本编号为 ${result.safety.id.slice(0, 8)}。` : '已自动留存安全副本。'}</p>}
       {backups && !backups.available && <p>当前为内存库，整库备份需要本地数据库文件。</p>}
       {backups?.available && !backups.entries.length && !backups.unreadable && <p>暂无可用备份。</p>}
       {!!backups?.unreadable && (
@@ -572,7 +649,7 @@ export function BackupPanel({
                     <button
                       type="button"
                       className="v11-danger-btn"
-                      disabled={deletingBackup || importBusy || exporting}
+                      disabled={deletingBackup || importBusy || exporting || restoredElsewhere}
                       onClick={() => void openDeletePreview(badId)}
                     >
                       检查并清理
@@ -600,7 +677,7 @@ export function BackupPanel({
                         <button
                           type="button"
                           className="v11-danger-solid"
-                          disabled={deletingBackup || deleteConfirm !== '删除备份'}
+                          disabled={deletingBackup || deleteConfirm !== '删除备份' || restoredElsewhere}
                           onClick={() => void executeDeleteBackup()}
                         >
                           {deletingBackup ? '正在删除…' : '确认删除备份'}
@@ -617,11 +694,11 @@ export function BackupPanel({
       )}
       {backups?.entries.map(entry => <div className="backup-entry" key={entry.id}>
         <div className="wrap between">
-          <div>{new Date(entry.createdAt).toLocaleString('zh-CN')} · {entry.kind === 'manual' ? '手动备份' : '恢复前副本'}
+          <div>{new Date(entry.createdAt).toLocaleString('zh-CN')} · {entry.kind === 'manual' ? '手动备份' : '安全副本'}
             <small>{entry.projectCount} 个世界观 · {formatBytes(entry.bytes)}{pro ? ' · ' + entry.id.slice(0, 8) : ''}</small>
           </div>
           <div className="wrap">
-            <button type="button" disabled={deletingBackup || importBusy || exporting} onClick={() => run(async () => {
+            <button type="button" disabled={deletingBackup || importBusy || exporting || restoredElsewhere} onClick={() => run(async () => {
               reset()
               setResult(undefined)
               setBackupError(undefined)
@@ -639,7 +716,7 @@ export function BackupPanel({
             <button
               type="button"
               className="v11-danger-btn"
-              disabled={deletingBackup || importBusy || exporting}
+              disabled={deletingBackup || importBusy || exporting || restoredElsewhere}
               onClick={() => void openDeletePreview(entry.id)}
             >
               删除备份
@@ -667,7 +744,7 @@ export function BackupPanel({
             <button
               type="button"
               className="v11-danger-solid"
-              disabled={deletingBackup || deleteConfirm !== '删除备份'}
+              disabled={deletingBackup || deleteConfirm !== '删除备份' || restoredElsewhere}
               onClick={() => void executeDeleteBackup()}
             >
               {deletingBackup ? '正在删除…' : '确认删除备份'}
@@ -681,9 +758,9 @@ export function BackupPanel({
             <Scope title="将被替换" projects={preview.current} pro={pro} />
             <Scope title="恢复后" projects={preview.incoming} pro={pro} />
           </div>
-          <label>输入“恢复整库”确认覆盖<input autoComplete="off" value={confirmation} onChange={event => setConfirmation(event.target.value)} /></label>
+          <label>输入“恢复整库”确认覆盖<input autoComplete="off" value={confirmation} disabled={restoredElsewhere} onChange={event => setConfirmation(event.target.value)} /></label>
           <div className="wrap">
-            <button type="button" className="primary" disabled={confirmation !== '恢复整库' || importBusy || exporting} onClick={restore}>确认恢复整库</button>
+            <button type="button" className="primary" disabled={confirmation !== '恢复整库' || importBusy || exporting || restoredElsewhere} onClick={restore}>确认恢复整库</button>
             <button type="button" onClick={reset}>取消</button>
           </div>
         </div>}
@@ -705,7 +782,7 @@ export function BackupPanel({
               </option>)}
             </select>
           </label>
-          <button type="button" className="quiet" disabled={previewLoading || exporting} onClick={refreshExportPreview}>
+          <button type="button" className="quiet" disabled={previewLoading || exporting || restoredElsewhere} onClick={refreshExportPreview}>
             {previewLoading ? '正在预检…' : '重新检查容量'}
           </button>
         </div>
@@ -749,7 +826,7 @@ export function BackupPanel({
           <button
             type="button"
             className="primary"
-            disabled={exporting || importBusy || (!!exportPreview && !exportPreview.canReimport)}
+            disabled={exporting || importBusy || restoredElsewhere || (!!exportPreview && !exportPreview.canReimport)}
             onClick={handleExportDownload}
           >
             {exporting ? '正在生成并下载…' : '下载世界观 JSON'}
@@ -808,8 +885,8 @@ export function BackupPanel({
           <button type="button" className="quiet" onClick={clearSelectedImportFile}>移除文件</button>
         </div>
         {!(importPreview && importPreview.file === selectedFile) && <div className="wrap transfer-actions">
-          <button type="button" disabled={exporting} onClick={() => void runImportCheck()}>只检查文件</button>
-          <button type="button" className="primary" disabled={exporting} onClick={() => void runFormalImport()}>直接导入为新世界</button>
+          <button type="button" disabled={exporting || restoredElsewhere} onClick={() => void runImportCheck()}>只检查文件</button>
+          <button type="button" className="primary" disabled={exporting || restoredElsewhere} onClick={() => void runFormalImport()}>直接导入为新世界</button>
         </div>}
       </div>}
 
@@ -875,7 +952,7 @@ export function BackupPanel({
             本次仅演练校验，尚未写入任何世界观。
           </small>
           <div className="wrap transfer-actions">
-            <button type="button" className="primary" disabled={exporting} onClick={() => void runFormalImport()}>确认导入为新世界</button>
+            <button type="button" className="primary" disabled={exporting || restoredElsewhere} onClick={() => void runFormalImport()}>确认导入为新世界</button>
             <button type="button" className="quiet" onClick={clearSelectedImportFile}>取消</button>
           </div>
         </div>
@@ -919,51 +996,225 @@ export function BackupPanel({
       </div>}
     </div>
 
-    <div className="transfer-section storage-overview-section" role="region" aria-label="存储概览与维护指引">
-      <h3>存储概览与离线维护指引</h3>
+    <div className="transfer-section storage-overview-section" role="region" aria-label="空间占用与维护指引">
+      <div className="wrap between storage-header">
+        <div className="wrap">
+          <h3 style={{ margin: 0 }}>空间占用与维护指引</h3>
+          {storageUsage && (
+            <span className="transfer-badge is-preview">
+              {storageUsage.database === 'disk'
+                ? (publicMode ? '独立空间磁盘库' : '本机磁盘库')
+                : storageUsage.database === 'memory'
+                  ? '仅内存'
+                  : '尚未建立数据库'}
+            </span>
+          )}
+          {storageError?.kind === 'unsupported' && (
+            <span className="transfer-badge">旧版服务</span>
+          )}
+        </div>
+        <button
+          type="button"
+          className="quiet"
+          disabled={storageLoading || restoredElsewhere}
+          onClick={loadStorageUsage}
+        >
+          {storageLoading ? '正在统计…' : '刷新容量分析'}
+        </button>
+      </div>
+
       <p className="transfer-note">
-        以下口径互不重叠，请勿将单世界 JSON 导出估算、独立备份目录与数据库磁盘文件直接相加。清空回收站会释放逻辑记录供 SQLite 复用空闲页，不会自动触发磁盘整理；网页端不提供一键压缩数据库。
+        以下各栏口径彼此重叠或独立存放，切勿直接相加，也不与回收站或库内空页互相折算。网页端仅提供只读容量统计，不提供在线整理或压缩按钮。
       </p>
-      <dl className="transfer-metrics storage-metrics">
-        <div>
-          <dt>所选世界单文件 JSON 估算（不含其他世界）</dt>
-          <dd>
-            {!projectId
-              ? '尚未选择世界观'
-              : previewLoading
-                ? '正在预检…'
-                : exportPreview
-                  ? `${formatBytes(exportPreview.bytes)} · ${formatCount(exportPreview.rows)} 行`
-                  : previewUnsupported
-                    ? '当前服务未提供预检'
-                    : '暂未获取'}
-          </dd>
+
+      {storageError && storageError.kind === 'unsupported' && (
+        <p className="transfer-note" role="status">{storageError.message}</p>
+      )}
+
+      {storageError && storageError.kind !== 'unsupported' && (
+        <div role="alert" className="warning transfer-alert">
+          <strong>{storageError.kind === 'unavailable' ? '暂时无法统计空间占用' : storageError.kind === 'restored' ? '空间统计已过期' : '空间占用读取未完成'}</strong>
+          <p>{storageError.message}</p>
         </div>
-        <div>
-          <dt>独立整库备份目录（与当前库分开存放）</dt>
-          <dd>
-            {!backups
-              ? '展开后按需读取'
-              : !backups.available
-                ? '内存库无磁盘备份'
-                : `${backups.entries.length} 份可读（${formatBytes(readableBackupBytes ?? 0)}）${backups.unreadable ? ` · 另 ${backups.unreadable} 份损坏未计入` : ''}`}
-          </dd>
+      )}
+
+      {storageUsage && storageUsage.database === 'missing' && (
+        <div className="storage-ledger" role="status">
+          <div className="storage-band">
+            <h4>数据库状态</h4>
+            <p className="storage-band-note">当前空间尚未建立数据库文件；只读空间分析不会自动建库或迁移。数据库文件、SQLite 页数与项目内容暂不可用（不计为 0）。</p>
+          </div>
         </div>
-        <div>
-          <dt>SQLite 数据库文件、WAL 日志与可复用空闲页</dt>
-          <dd>待接入后端只读空间分析接口（当前未探测，不将未知显示为 0）</dd>
+      )}
+
+      {storageUsage && storageUsage.database !== 'missing' && (
+        <div className="storage-ledger">
+          <div className="storage-band">
+            <h4>数据库文件（点时刻观测）</h4>
+            {storageUsage.database === 'disk' ? (
+              <dl className="storage-kv-grid">
+                <div>
+                  <dt>主库文件</dt>
+                  <dd>{formatStorageFileCell(storageUsage.files.main, pro)}</dd>
+                </div>
+                <div>
+                  <dt>预写日志（WAL）</dt>
+                  <dd>{formatStorageFileCell(storageUsage.files.wal, pro)}</dd>
+                </div>
+                <div>
+                  <dt>共享内存（SHM）</dt>
+                  <dd>{formatStorageFileCell(storageUsage.files.shm, pro)}</dd>
+                </div>
+                <div>
+                  <dt>回滚日志（Journal）</dt>
+                  <dd>{formatStorageFileCell(storageUsage.files.journal, pro)}</dd>
+                </div>
+              </dl>
+            ) : (
+              <p className="storage-band-note">仅内存运行，无本地磁盘文件。</p>
+            )}
+            <small className="storage-band-hint">按文件长度瞬时观测，不代表文件系统分配的物理块；仅存在时读取字节，未生成或无法测量不补零。</small>
+          </div>
+
+          <div className="storage-band">
+            <h4>SQLite 库内页与可复用空页</h4>
+            <dl className="storage-kv-grid">
+              <div>
+                <dt>库内总页数</dt>
+                <dd>
+                  {formatCount(storageUsage.sqlite.pageCount)} 页
+                  <small>每页 {formatBytes(storageUsage.sqlite.pageSize)}</small>
+                </dd>
+              </div>
+              <div>
+                <dt>库内可复用空闲页</dt>
+                <dd>
+                  {formatCount(storageUsage.sqlite.freelistCount)} 页（约 {formatBytes(storageUsage.sqlite.reusableBytes)}）
+                </dd>
+              </div>
+            </dl>
+            <small className="storage-band-hint">永久删除内容后主库文件长度可能保持不变，可复用空页会留给后续创作复用，不等同于可立即释放的磁盘空间。</small>
+          </div>
+
+          <div className="storage-band">
+            <h4>当前空间项目内容估算与附件汇总</h4>
+            <dl className="storage-kv-grid">
+              <div>
+                <dt>项目表记录合计</dt>
+                <dd>{formatCount(storageUsage.totals.records)} 条</dd>
+              </div>
+              <div>
+                <dt>逻辑内容估算（48 张项目表）</dt>
+                <dd>{formatBytes(storageUsage.totals.logicalBytes)}{pro ? `（${formatCount(storageUsage.totals.logicalBytes)} B）` : ''}</dd>
+              </div>
+              <div>
+                <dt>附件原始大小合计（含附件回收站）</dt>
+                <dd>{formatCount(storageUsage.totals.attachments.count)} 份 · {formatBytes(storageUsage.totals.attachments.bytes)}</dd>
+              </div>
+              <div>
+                <dt>其中：附件回收站子集</dt>
+                <dd>{formatCount(storageUsage.totals.attachments.archivedCount)} 份 · {formatBytes(storageUsage.totals.attachments.archivedBytes)}</dd>
+              </div>
+            </dl>
+            <small className="storage-band-hint">
+              “项目表记录”包含世界行、关联、历史、诊断来源与未彻底删除记录，不等同于单条资料数量；逻辑内容估算已含 Base64 附件与底图等其他表图片，不含索引与页开销。整个世界观移入回收站不会自动将其活动附件计入“附件回收站子集”。
+            </small>
+
+            {storageUsage.projects.length > 0 ? (
+              <div className="storage-table-wrap">
+                <table className="storage-project-table" aria-label="按世界观分列存储占用">
+                  <thead>
+                    <tr>
+                      <th>世界观</th>
+                      <th>项目表记录</th>
+                      <th>逻辑内容估算</th>
+                      <th>附件（总计 / 附件回收站）</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {storageUsage.projects.map(item => {
+                      const known = projects.some(p => p.id === item.projectId)
+                      const label = known ? distinguish(projectRows, item.projectId) : `世界观 ${item.projectId.slice(0, 8)}`
+                      return <tr key={item.projectId}>
+                        <td>
+                          <strong>{label}</strong>
+                          {item.archived && <span className="storage-trash-pill">回收站</span>}
+                          {pro && <small className="storage-project-id">{item.projectId.slice(0, 8)}</small>}
+                        </td>
+                        <td>{formatCount(item.records)} 条</td>
+                        <td>{formatBytes(item.logicalBytes)}</td>
+                        <td>
+                          {formatCount(item.attachments.count)} 份（{formatBytes(item.attachments.bytes)}）
+                          <small>
+                            回收站 {formatCount(item.attachments.archivedCount)} 份（{formatBytes(item.attachments.archivedBytes)}）
+                          </small>
+                        </td>
+                      </tr>
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <p className="storage-band-note">当前空间暂无世界观记录。</p>
+            )}
+          </div>
         </div>
-      </dl>
-      <details className="storage-maintenance-checklist">
-        <summary>离线整理数据库前的安全检查步骤</summary>
-        <ol>
-          <li>确认当前工作台与所有页签中的编辑草稿均已保存或导出。</li>
-          <li>在上方先创建一份新的「整库备份」，并点击「预览恢复范围」核验备份可读。</li>
-          <li>完全停止本地织界服务进程，确保没有任何并发读写、导入、导出或备份任务在运行。</li>
-          <li>确认数据库所在磁盘至少预留原库体积 2 倍以上的可用空闲空间与额外备份余量。</li>
-          <li>使用后续评审通过的独立本机离线维护工具执行整理，整理完成后核验完整性与世界数量再重启服务；不承诺具体压缩释放体积。</li>
-        </ol>
-      </details>
+      )}
+
+      <div className="storage-band storage-ref-band">
+        <h4>独立参照（切勿与上方口径相加）</h4>
+        <dl className="storage-kv-grid">
+          <div>
+            <dt>所选世界单文件 JSON 估算（不含其他世界）</dt>
+            <dd>
+              {!projectId
+                ? '尚未选择世界观'
+                : previewLoading
+                  ? '正在预检…'
+                  : exportPreview
+                    ? `${formatBytes(exportPreview.bytes)} · ${formatCount(exportPreview.rows)} 行`
+                    : previewUnsupported
+                      ? '当前服务未提供预检'
+                      : '暂未获取'}
+            </dd>
+          </div>
+          <div>
+            <dt>独立整库备份目录（与当前库分开存放）</dt>
+            <dd>
+              {!backups
+                ? '展开后按需读取'
+                : !backups.available
+                  ? '仅内存库无磁盘备份'
+                  : `${backups.entries.length} 份可读（${formatBytes(readableBackupBytes ?? 0)}）${backups.unreadable ? ` · 另 ${backups.unreadable} 份损坏未计入` : ''}`}
+            </dd>
+          </div>
+        </dl>
+      </div>
+
+      {!publicMode ? (
+        <details className="storage-maintenance-checklist">
+          <summary>本机停服整理数据库指引（仅离线命令行，网页不执行整理）</summary>
+          <p className="storage-band-note">
+            空页会留给后续创作复用；若磁盘空间并不紧张通常无需整理。整理前创建的安全副本也会占用额外磁盘空间，不保证目录总量缩小。
+          </p>
+          <ol>
+            <li>在全部页签保存草稿，在上方创建一份独立「整库备份」并点击「预览恢复范围」核验；重要创作资料另存独立介质。</li>
+            <li>等待导入、导出、备份与恢复全部结束，彻底关闭织界服务、开发服务及其他数据库连接（旧版程序未参与维护锁，必须手动停止）。</li>
+            <li>核对主库所在磁盘可用空间至少为主库大小的 3 倍再加 1 MiB（含安全副本与整理临时空间）；若平时指定了自定义 <code>OMNILOOM_DB_PATH</code>，先核对本终端指向同一个本机 <code>omniloom.sqlite</code>（不支持内存库、邀请空间、WAL 模式、残留日志或链接路径）。</li>
+            <li>在要维护的本机织界安装根目录打开终端（源码环境若未编译服务端请先运行 <code>node node_modules/typescript/bin/tsc -p tsconfig.server.json</code>），先执行检查命令并核对返回的 <code>beforeBytes</code>、<code>records</code> 与 <code>reusableBytes</code>（此步不改写主库、不建备份，可随时取消）：
+              <pre className="storage-cli-block"><code>node scripts/maintain-storage.mjs --check</code></pre>
+            </li>
+            <li>确认继续后，将上一步返回的 64 位确认码单独传入执行命令（切勿将两步串成自动脚本）：
+              <pre className="storage-cli-block"><code>node scripts/maintain-storage.mjs --apply &quot;&lt;本次检查返回的确认码&gt;&quot;</code></pre>
+            </li>
+            <li>执行成功后保留自动生成的安全副本，重启织界并核对项目、历史与附件。若中途异常中断并出现 <code>omniloom.sqlite.maintenance-blocked</code> 拦截标记，请保持停服并完整留存原目录、日志与备份，切勿手动删日志、删锁文件或强行解锁，需由维护者在隔离目录用安全副本演练恢复。</li>
+          </ol>
+        </details>
+      ) : (
+        <p className="storage-band-note storage-public-note">
+          离线停服整理仅适用于本机磁盘库；当前独立测试空间仅提供只读容量分析与整库备份恢复。
+        </p>
+      )}
     </div>
   </details>
 }

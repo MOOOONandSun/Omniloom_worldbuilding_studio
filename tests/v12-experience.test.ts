@@ -5,10 +5,14 @@ import type { GraphEdge, TimelineEvent } from '../src/shared/history'
 import type { WorldCalendar } from '../src/shared/projects'
 import type { RelationType } from '../src/shared/time'
 import {
-  buildWizardPayloads, createWizardDraft, dualCityMigrationProgram,
+  buildWizardPayloads, createWizardDraft, dualCityMigrationProgram, isWizardPresetAvailable,
 } from '../src/client/v04/wizard'
 import { buildComparisonModel, scalarAtTick } from '../src/client/v04/compare'
 import type { ExperimentDetail, RunDetail } from '../src/client/v04/types'
+import {
+  classifyStorageUsageError, formatStorageFileCell, validateStorageUsagePayload,
+} from '../src/client/recovery/storage-usage'
+import { RequestError } from '../src/client/api'
 import {
   buildDensityBuckets, classifyChronicleEvents, findNearestGroupIndex, formatChronicleGap,
 } from '../src/client/history/chronicle'
@@ -201,15 +205,32 @@ describe('17.1 One-sentence wizard & 30s presets against real simulation engine'
       expect(lowRes.trace.final.find(v => v.key === 'a')?.value).toBe(0)
       expect(lowRes.trace.final.find(v => v.key === 'b')?.value).toBe(23)
     }
+
+    // Must reject fractional populations or transfer rates
+    expect(buildWizardPayloads({ ...draft, values: { ...draft.values, a: '80.5' } }, { branchId: 'br-1', startTick: 0, stepTicks: 1 }).ok).toBe(false)
+    expect(buildWizardPayloads({ ...draft, values: { ...draft.values, rate: '5.2' } }, { branchId: 'br-1', startTick: 0, stepTicks: 1 }).ok).toBe(false)
   })
 
-  it('rejects inverted variable-yield bounds', () => {
+  it('rejects inverted or over-wide variable-yield bounds and checks builtin template availability', () => {
     const draft = createWizardDraft('tpl-variable-yield')
     const bad = buildWizardPayloads(
       { ...draft, values: { ...draft.values, low: '20', high: '10' } },
       { branchId: 'br-1', startTick: 0, stepTicks: 1 },
     )
     expect(bad.ok).toBe(false)
+
+    const tooWide = buildWizardPayloads(
+      { ...draft, values: { ...draft.values, low: '0', high: String(0x100000000) } },
+      { branchId: 'br-1', startTick: 0, stepTicks: 1 },
+    )
+    expect(tooWide.ok).toBe(false)
+
+    const allBuiltins = templates()
+    expect(isWizardPresetAvailable('granary', allBuiltins)).toBe(true)
+    expect(isWizardPresetAvailable('caravan', allBuiltins)).toBe(true)
+    expect(isWizardPresetAvailable('migration', [])).toBe(true)
+    expect(isWizardPresetAvailable('granary', [{ key: 'bounded-stock', variables: ['stock'] }])).toBe(false)
+    expect(isWizardPresetAvailable('tpl-variable-yield', [{ key: 'fixed-growth', variables: ['value', 'delta'] }])).toBe(false)
   })
 })
 
@@ -247,6 +268,50 @@ describe('17.3 A/B comparison alignment, divergence & early-stop non-padding', (
       expect(resUnit.model.comparableNumericKeys).toEqual([])
       expect(resUnit.model.variables.find(v => v.key === 'value')?.unitMismatch).toBe(true)
     }
+
+    // Cross-experiment variables with both units empty must not be treated as comparable
+    const xEmpty = makeExpAndRun('exp-x', 'X', 0, 1, [{ key: 'value', unit: '', value: 10 }, { key: 'delta', unit: '', value: 2 }], 3, 'fixed-growth')
+    const yEmpty = makeExpAndRun('exp-y', 'Y', 0, 1, [{ key: 'value', unit: '', value: 12 }, { key: 'delta', unit: '', value: 2 }], 3, 'fixed-growth')
+    const resEmpty = buildComparisonModel(xEmpty.exp, xEmpty.run, yEmpty.exp, yEmpty.run, () => '主线')
+    expect(resEmpty.ok).toBe(true)
+    if (resEmpty.ok) {
+      expect(resEmpty.model.comparableNumericKeys).toEqual([])
+      expect(resEmpty.model.variables.find(v => v.key === 'value')?.unitUnverified).toBe(true)
+    }
+  })
+
+  it('matches V1.2 handoff granary rules vs sparse manual run (tick 37, step 5 -> diverge at 42, end A at 57, missing at 62/67)', () => {
+    const a = makeExpAndRun('exp-g', '粮仓消耗', 37, 5, [{ key: 'stock', unit: '袋', value: 11 }, { key: 'use', unit: '袋', value: 3 }], 10, 'bounded-stock')
+    const manualConfig = { mode: 'manual' as const, steps: 6, seed: 0, manual: [{ step: 2, key: 'stock', value: 6 }], events: [] }
+    const manualOut = execute(37, 5, [{ key: 'stock', value: 11 }, { key: 'use', value: 3 }], manualConfig, { rules: [] })
+    const runB: RunDetail = {
+      id: 'exp-g-run-manual',
+      experimentId: 'exp-g',
+      state: 'pending',
+      ruleVersionId: null,
+      builtinKey: null,
+      engineVersion: 1,
+      fingerprint: manualOut.fingerprint,
+      acceptedRevision: null,
+      createdAt: '2026-01-01T00:00:02Z',
+      reviewedAt: null,
+      config: manualConfig,
+      program: { rules: [] },
+      trace: manualOut.trace,
+      receipt: null,
+    }
+    const res = buildComparisonModel(a.exp, a.run, a.exp, runB, () => '主线')
+    expect(res.ok).toBe(true)
+    if (!res.ok) return
+    expect(res.model.firstDivergence?.tick).toBe(42)
+    expect(res.model.endTickA).toBe(57)
+    expect(res.model.endTickB).toBe(67)
+    const t62 = res.model.ticks.find(t => t.tick === 62)!
+    const t67 = res.model.ticks.find(t => t.tick === 67)!
+    expect(t62.stepA).toBeNull()
+    expect(t67.stepA).toBeNull()
+    expect(scalarAtTick(res.model.modelB, t62.stepB, 'stock')).toBe(6)
+    expect(scalarAtTick(res.model.modelB, t67.stepB, 'stock')).toBe(6)
   })
 })
 
@@ -405,5 +470,72 @@ describe('12.4 Web Audio feedback defaults & safe silent fallback', () => {
     expect(playCue('finish', 'run-1')).toBe(false)
 
     setFeedbackPreferences({ soundEnabled: false, volume: 0.15, motion: 'system' })
+  })
+})
+
+describe('12.5 Read-only storage usage payload validation, formatting & error classification', () => {
+  it('validates disk, memory, and missing payloads while rejecting malformed structures', () => {
+    const validDisk = {
+      database: 'disk',
+      sqlite: { pageSize: 4096, pageCount: 100, freelistCount: 5, reusableBytes: 20480 },
+      files: {
+        main: { status: 'present', bytes: 409600 },
+        wal: { status: 'missing', bytes: null },
+        shm: { status: 'missing', bytes: null },
+        journal: { status: 'unknown', bytes: null },
+      },
+      projects: [{
+        projectId: 'p1', archived: false, records: 5, logicalBytes: 2048,
+        attachments: { count: 1, bytes: 1024, archivedCount: 0, archivedBytes: 0 },
+      }],
+      totals: {
+        records: 5, logicalBytes: 2048,
+        attachments: { count: 1, bytes: 1024, archivedCount: 0, archivedBytes: 0 },
+      },
+    }
+    expect(validateStorageUsagePayload(validDisk)).toEqual(validDisk)
+
+    const validMissing = {
+      database: 'missing', sqlite: null, files: null, projects: [],
+      totals: { records: 0, logicalBytes: 0, attachments: { count: 0, bytes: 0, archivedCount: 0, archivedBytes: 0 } },
+    }
+    expect(validateStorageUsagePayload(validMissing)).toEqual(validMissing)
+
+    const validMemory = {
+      database: 'memory',
+      sqlite: { pageSize: 4096, pageCount: 10, freelistCount: 0, reusableBytes: 0 },
+      files: null, projects: [],
+      totals: { records: 0, logicalBytes: 0, attachments: { count: 0, bytes: 0, archivedCount: 0, archivedBytes: 0 } },
+    }
+    expect(validateStorageUsagePayload(validMemory)).toEqual(validMemory)
+
+    // Missing file with numeric 0 bytes is invalid (must be null)
+    expect(validateStorageUsagePayload({
+      ...validDisk,
+      files: { ...validDisk.files, wal: { status: 'missing', bytes: 0 } },
+    })).toBeNull()
+    expect(validateStorageUsagePayload({ ...validMissing, sqlite: validDisk.sqlite })).toBeNull()
+    expect(validateStorageUsagePayload(null)).toBeNull()
+  })
+
+  it('formats file states honestly without zero-padding missing or unknown files', () => {
+    expect(formatStorageFileCell({ status: 'missing', bytes: null })).toBe('未生成')
+    expect(formatStorageFileCell({ status: 'unknown', bytes: null })).toBe('无法测量')
+    expect(formatStorageFileCell({ status: 'present', bytes: 2048 }, false)).toBe('2.0 KB')
+    expect(formatStorageFileCell({ status: 'present', bytes: 2048 }, true)).toContain('2,048 B')
+  })
+
+  it('classifies legacy 404/405, unavailable 409, restored 409, and auth 401/403 cleanly', () => {
+    expect(classifyStorageUsageError(new RequestError('HTTP_404', 'Not found', null, 404)).kind).toBe('unsupported')
+    expect(classifyStorageUsageError(new RequestError('HTTP_405', 'Method not allowed', null, 405)).kind).toBe('unsupported')
+    const storageUnavail = classifyStorageUsageError(new RequestError('STORAGE_USAGE_UNAVAILABLE', 'busy', null, 409))
+    const spaceUnavail = classifyStorageUsageError(new RequestError('SPACE_FILE_UNAVAILABLE', 'unsafe', null, 409))
+    expect(storageUnavail.kind).toBe('unavailable')
+    expect(spaceUnavail.kind).toBe('unavailable')
+    expect(spaceUnavail.message).toContain('停止打开该空间')
+    expect(spaceUnavail.message).not.toBe(storageUnavail.message)
+    expect(classifyStorageUsageError(new RequestError('RESTORED', 'restored', null, 409)).kind).toBe('restored')
+    expect(classifyStorageUsageError(new RequestError('AUTH_REQUIRED', 'auth', null, 401)).kind).toBe('auth')
+    expect(classifyStorageUsageError(new RequestError('FORBIDDEN', 'denied', null, 403)).kind).toBe('auth')
   })
 })

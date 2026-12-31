@@ -351,6 +351,16 @@ export function friendlyTransferError(
       return {
         summary: '当前为公网测试模式，此功能仅在本机工作台中可用。',
       }
+    case 'STORAGE_USAGE_UNAVAILABLE':
+      return {
+        summary: clean || '暂时无法只读统计存储空间。',
+        hint: '数据库可能正被占用、存在待处理日志或文件状态无法安全确认。原有备份与导出仍可使用，请勿手动删除日志或旁文件。',
+      }
+    case 'SPACE_FILE_UNAVAILABLE':
+      return {
+        summary: clean || '当前独立空间文件状态不安全或不可访问，已停止打开该空间。',
+        hint: '请联系维护者核查独立空间目录与文件链接，不要覆盖或强行删除文件。',
+      }
     case 'ABORTED':
     case 'TRANSFER_UNCERTAIN':
       return {

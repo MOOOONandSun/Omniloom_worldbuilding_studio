@@ -65,9 +65,9 @@ export const wizardPresets: readonly WizardPresetDef[] = [
     defaultUnit: '人',
     formulaSummary: '受限顺序规则：moved = min(a, rate) → a = a − moved → b = b + moved（4 个沙盒参数，总数恒定守恒）。',
     fields: [
-      { id: 'a', label: '甲城人口', unit: '人', min: 0, max: simulationLimits.absNumber, defaultValue: 80 },
-      { id: 'b', label: '乙城人口', unit: '人', min: 0, max: simulationLimits.absNumber, defaultValue: 20 },
-      { id: 'rate', label: '每步最多迁移', unit: '人', min: 0, max: simulationLimits.absNumber, defaultValue: 5 },
+      { id: 'a', label: '甲城人口', unit: '人', min: 0, max: simulationLimits.absNumber, integer: true, defaultValue: 80 },
+      { id: 'b', label: '乙城人口', unit: '人', min: 0, max: simulationLimits.absNumber, integer: true, defaultValue: 20 },
+      { id: 'rate', label: '每步最多迁移', unit: '人', min: 0, max: simulationLimits.absNumber, integer: true, defaultValue: 5 },
       { id: 'steps', label: '观察步数', unit: '步', min: 1, max: simulationLimits.steps, integer: true, defaultValue: 3 },
     ],
   },
@@ -109,8 +109,8 @@ export const wizardPresets: readonly WizardPresetDef[] = [
     formulaSummary: '模板 variable-yield：每步在 [low, high] 之间按固定随机种子抽整数产量累加至 total。',
     fields: [
       { id: 'total', label: '已有累计', min: -simulationLimits.absNumber, max: simulationLimits.absNumber, defaultValue: 0 },
-      { id: 'low', label: '最低产出', min: -1000000, max: 1000000, integer: true, defaultValue: 4 },
-      { id: 'high', label: '最高产出', min: -1000000, max: 1000000, integer: true, defaultValue: 12 },
+      { id: 'low', label: '最低产出', min: -simulationLimits.absNumber, max: simulationLimits.absNumber, integer: true, defaultValue: 4 },
+      { id: 'high', label: '最高产出', min: -simulationLimits.absNumber, max: simulationLimits.absNumber, integer: true, defaultValue: 12 },
       { id: 'seed', label: '随机种子', min: 0, max: 0xffffffff, integer: true, defaultValue: 42 },
       { id: 'steps', label: '推演步数', unit: '步', min: 1, max: simulationLimits.steps, integer: true, defaultValue: 8 },
     ],
@@ -122,6 +122,35 @@ export interface WizardDraft {
   title: string
   unit: string
   values: Record<string, string>
+}
+
+export function presetTemplateRequirement(
+  presetId: WizardPresetId,
+): { key: 'fixed-growth' | 'bounded-stock' | 'variable-yield'; variables: readonly string[] } | null {
+  switch (presetId) {
+    case 'granary':
+    case 'tpl-bounded-stock':
+      return { key: 'bounded-stock', variables: ['stock', 'use'] }
+    case 'caravan':
+    case 'tpl-fixed-growth':
+      return { key: 'fixed-growth', variables: ['value', 'delta'] }
+    case 'tpl-variable-yield':
+      return { key: 'variable-yield', variables: ['total', 'low', 'high'] }
+    case 'migration':
+      return null
+  }
+}
+
+export function isWizardPresetAvailable(
+  presetId: WizardPresetId,
+  templates: readonly { key: string; variables: readonly string[] }[],
+): boolean {
+  const req = presetTemplateRequirement(presetId)
+  if (!req) return true
+  const found = templates.find(t => t.key === req.key)
+  if (!found) return false
+  if (found.variables.length !== req.variables.length) return false
+  return req.variables.every(v => found.variables.includes(v))
 }
 
 export function createWizardDraft(presetId: WizardPresetId): WizardDraft {
@@ -373,6 +402,10 @@ export function buildWizardPayloads(
   const seed = parsed.seed!
   if (low > high) {
     return { ok: false, error: '「最低产出」不能大于「最高产出」。' }
+  }
+  const rangeSize = BigInt(high) - BigInt(low) + 1n
+  if (rangeSize < 1n || rangeSize > 0x100000000n) {
+    return { ok: false, error: '随机产出上下界范围大小须在 1 至 2³² 之间。' }
   }
   return {
     ok: true,

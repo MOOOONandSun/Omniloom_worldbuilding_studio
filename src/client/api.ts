@@ -98,6 +98,7 @@ export async function studioRawFetch(
     signal?: AbortSignal
     isRestore?: boolean
     isSessionAuth?: boolean
+    sendGeneration?: boolean
   } = {},
 ) {
   const method = options.method ?? (options.body !== undefined ? 'POST' : 'GET')
@@ -109,6 +110,8 @@ export async function studioRawFetch(
     if (options.contentType) headers.set('Content-Type', options.contentType)
     headers.set(projectWriteHeader, '1')
     if (pageGeneration) headers.set(databaseGenerationHeader, pageGeneration)
+  } else if (options.sendGeneration && pageGeneration) {
+    headers.set(databaseGenerationHeader, pageGeneration)
   }
   const response = await fetch(url, {
     method,

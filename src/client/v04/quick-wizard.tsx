@@ -1,22 +1,28 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type { WorldCalendar } from '../../shared/projects'
-import { request } from '../api'
+import { request, RequestError } from '../api'
 import { playCue } from '../feedback'
-import { buildWizardPayloads, createWizardDraft, wizardPresets } from './wizard'
+import {
+  buildWizardPayloads, createWizardDraft, isWizardPresetAvailable, presetTemplateRequirement, wizardPresets,
+} from './wizard'
 import type { WizardDraft, WizardPresetId } from './wizard'
-import type { ExperimentDetail, RunDetail } from './types'
+import type { BuiltinTemplate, ExperimentDetail, RunDetail } from './types'
 
 export function SimulationQuickWizard({
   root,
   branchId,
   branchName,
   calendar,
+  templates = [],
+  templatesReady = false,
+  templatesError,
   defaultStartTick = 0,
   defaultStepTicks = 1,
   readOnly,
   restoredElsewhere = false,
   initialPreset = 'granary',
   compact = false,
+  onDirtyChange,
   onClose,
   onCompleted,
 }: {
@@ -24,12 +30,16 @@ export function SimulationQuickWizard({
   branchId: string
   branchName: string
   calendar: WorldCalendar
+  templates?: BuiltinTemplate[]
+  templatesReady?: boolean
+  templatesError?: string
   defaultStartTick?: number
   defaultStepTicks?: number
   readOnly: boolean
   restoredElsewhere?: boolean
   initialPreset?: WizardPresetId
   compact?: boolean
+  onDirtyChange?: (dirty: boolean) => void
   onClose?: () => void
   onCompleted: (experimentId: string, runId: string) => void
 }) {
@@ -37,12 +47,33 @@ export function SimulationQuickWizard({
   const [stepTicksInput, setStepTicksInput] = useState(() => String(Math.max(1, defaultStepTicks)))
   const [submitting, setSubmitting] = useState(false)
   const [submitError, setSubmitError] = useState('')
+  const [edited, setEdited] = useState(false)
   // If POST E succeeded but POST E/runs failed, keep the experiment so retry never duplicates experiments
   const [pendingExp, setPendingExp] = useState<{
     id: string
     signature: string
     title: string
   } | null>(null)
+
+  useEffect(() => {
+    onDirtyChange?.(edited || pendingExp !== null)
+    return () => onDirtyChange?.(false)
+  }, [edited, pendingExp, onDirtyChange])
+
+  useEffect(() => {
+    if (restoredElsewhere) setPendingExp(null)
+  }, [restoredElsewhere])
+
+  const presetAvailable = (id: WizardPresetId) => {
+    if (presetTemplateRequirement(id) === null) return true
+    return templatesReady && isWizardPresetAvailable(id, templates)
+  }
+  const currentAvailable = presetAvailable(draft.presetId)
+  const unavailableTagline = templatesError
+    ? '内置模板读取失败'
+    : !templatesReady
+      ? '正在核对内置模板…'
+      : '当前服务缺少匹配模板'
 
   const presetDef = wizardPresets.find(p => p.id === draft.presetId) ?? wizardPresets[0]!
   const scenarios = wizardPresets.filter(p => p.group === 'scenario')
@@ -65,17 +96,19 @@ export function SimulationQuickWizard({
   const canReusePendingExp = !!pendingExp && pendingExp.signature === expSignature
 
   function selectPreset(id: WizardPresetId) {
+    if (!presetAvailable(id)) return
     setDraft(createWizardDraft(id))
     setSubmitError('')
   }
 
   function setValue(key: string, val: string) {
     setDraft(prev => ({ ...prev, values: { ...prev.values, [key]: val } }))
+    setEdited(true)
     setSubmitError('')
   }
 
   async function handleRun() {
-    if (readOnly || restoredElsewhere || submitting || !buildResult.ok) return
+    if (readOnly || restoredElsewhere || submitting || !buildResult.ok || !currentAvailable) return
     setSubmitting(true)
     setSubmitError('')
     let expId = canReusePendingExp ? pendingExp!.id : ''
@@ -101,9 +134,15 @@ export function SimulationQuickWizard({
       onCompleted(expId, createdRun.id)
     } catch (err) {
       const msg = err instanceof Error ? err.message : '运行未能完成，请重试。'
-      setSubmitError(expId
-        ? `已创建沙盒实验「${expTitle}」，但本次运行失败：${msg}。可直接点击「重试运行」复用该实验，不会重复新建。`
-        : `创建试算实验失败：${msg}`)
+      if (err instanceof RequestError) {
+        setSubmitError(expId
+          ? `已创建沙盒实验「${expTitle}」，但本次运行被服务端拒绝：${msg}。修正条件后可直接点击「重试运行」复用该实验，不会重复新建。`
+          : `创建试算实验未通过：${msg}`)
+      } else {
+        setSubmitError(expId
+          ? `已创建沙盒实验「${expTitle}」，但运行请求连接中断（结果未知）：${msg}。因运行接口无幂等键，请先刷新并核对实验与运行列表，确认未生成后再决定是否重试。`
+          : `请求连接中断（结果未知）：${msg}。请先刷新实验列表核对是否已创建，避免重复新建。`)
+      }
     } finally {
       setSubmitting(false)
     }
@@ -129,7 +168,7 @@ export function SimulationQuickWizard({
       aria-label="数值单位"
       className="sim-wiz-inline-input sim-wiz-unit-input"
       value={draft.unit}
-      onChange={e => { setDraft(prev => ({ ...prev, unit: e.target.value })); setSubmitError('') }}
+      onChange={e => { setDraft(prev => ({ ...prev, unit: e.target.value })); setEdited(true); setSubmitError('') }}
       disabled={submitting || readOnly}
     />
   ) : (
@@ -178,36 +217,44 @@ export function SimulationQuickWizard({
       <div>
         <span className="sim-wiz-group-label">现成情景</span>
         <div className="sim-wiz-pills" role="group" aria-label="30 秒试一试情景">
-          {scenarios.map(p => (
-            <button
-              key={p.id}
-              type="button"
-              className="sim-wiz-preset"
-              aria-pressed={draft.presetId === p.id}
-              onClick={() => selectPreset(p.id)}
-            >
-              <b>{p.title}</b>
-              <span>{p.tagline}</span>
-            </button>
-          ))}
+          {scenarios.map(p => {
+            const available = presetAvailable(p.id)
+            return (
+              <button
+                key={p.id}
+                type="button"
+                className="sim-wiz-preset"
+                aria-pressed={draft.presetId === p.id}
+                disabled={!available}
+                onClick={() => selectPreset(p.id)}
+              >
+                <b>{p.title}</b>
+                <span>{available ? p.tagline : unavailableTagline}</span>
+              </button>
+            )
+          })}
         </div>
       </div>
 
       <div>
         <span className="sim-wiz-group-label">按规律选模板</span>
         <div className="sim-wiz-pills" role="group" aria-label="按变化规律选模板">
-          {patterns.map(p => (
-            <button
-              key={p.id}
-              type="button"
-              className="sim-wiz-preset"
-              aria-pressed={draft.presetId === p.id}
-              onClick={() => selectPreset(p.id)}
-            >
-              <b>{p.title}</b>
-              <span>{p.tagline}</span>
-            </button>
-          ))}
+          {patterns.map(p => {
+            const available = presetAvailable(p.id)
+            return (
+              <button
+                key={p.id}
+                type="button"
+                className="sim-wiz-preset"
+                aria-pressed={draft.presetId === p.id}
+                disabled={!available}
+                onClick={() => selectPreset(p.id)}
+              >
+                <b>{p.title}</b>
+                <span>{available ? p.tagline : unavailableTagline}</span>
+              </button>
+            )
+          })}
         </div>
       </div>
     </div>
@@ -219,7 +266,7 @@ export function SimulationQuickWizard({
           <input
             maxLength={120}
             value={draft.title}
-            onChange={e => { setDraft(prev => ({ ...prev, title: e.target.value })); setSubmitError('') }}
+            onChange={e => { setDraft(prev => ({ ...prev, title: e.target.value })); setEdited(true); setSubmitError('') }}
             disabled={submitting || readOnly}
           />
         </label>
@@ -229,13 +276,22 @@ export function SimulationQuickWizard({
             min={1}
             step={1}
             value={stepTicksInput}
-            onChange={e => { setStepTicksInput(e.target.value); setSubmitError('') }}
+            onChange={e => { setStepTicksInput(e.target.value); setEdited(true); setSubmitError('') }}
             disabled={submitting || readOnly}
           />
         </label>
       </div>
     </div>
 
+    {!currentAvailable && (
+      <p role="alert" className="warning">
+        {templatesError
+          ? `内置模板列表读取失败（${templatesError}），已停用依赖内置模板的选项；仍可试玩「双城迁徙」或使用普通沙盒。`
+          : !templatesReady
+            ? '正在向服务核对内置模板与变量定义，请稍候…'
+            : `当前服务缺少与「${presetDef.title}」匹配的内置模板，已停用此项；请改选其他情景或使用普通沙盒表单。`}
+      </p>
+    )}
     {!buildResult.ok && <p role="alert" className="warning">{buildResult.error}</p>}
     {submitError && <p role="alert" className="warning">{submitError}</p>}
 
@@ -262,7 +318,7 @@ export function SimulationQuickWizard({
         <button
           type="button"
           className="primary"
-          disabled={readOnly || restoredElsewhere || submitting || !buildResult.ok}
+          disabled={readOnly || restoredElsewhere || submitting || !buildResult.ok || !currentAvailable}
           onClick={() => void handleRun()}
         >
           {submitting

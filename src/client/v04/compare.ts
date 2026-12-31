@@ -19,6 +19,7 @@ export interface CompareVariableSpec {
   inB: boolean
   comparableNumeric: boolean
   unitMismatch: boolean
+  unitUnverified: boolean
   typeMismatch: boolean
 }
 
@@ -139,7 +140,8 @@ export function buildComparisonModel(
     const unitA = ba?.unit ?? ''
     const unitB = bb?.unit ?? ''
     const unitMismatch = inA && inB && !typeMismatch && unitA !== unitB
-    const comparableNumeric = inA && inB && kind === 'number' && !unitMismatch
+    const unitUnverified = inA && inB && !typeMismatch && expA.id !== expB.id && !unitA && !unitB
+    const comparableNumeric = inA && inB && kind === 'number' && !unitMismatch && !unitUnverified
     return {
       key,
       kind,
@@ -149,6 +151,7 @@ export function buildComparisonModel(
       inB,
       comparableNumeric,
       unitMismatch,
+      unitUnverified,
       typeMismatch,
     }
   })
@@ -157,7 +160,7 @@ export function buildComparisonModel(
 
   let firstDivergence: FirstDivergence | null = null
   if (canOverlay) {
-    const comparableSet = variables.filter(v => v.inA && v.inB && !v.unitMismatch && !v.typeMismatch)
+    const comparableSet = variables.filter(v => v.inA && v.inB && !v.unitMismatch && !v.unitUnverified && !v.typeMismatch)
     for (const row of ticks) {
       if (row.stepA === null || row.stepB === null) continue
       const frameA = modelA.frames[row.stepA]!
@@ -175,11 +178,19 @@ export function buildComparisonModel(
     }
   }
 
+  const sameRuleSpec =
+    runA.config.mode === runB.config.mode
+    && runA.builtinKey === runB.builtinKey
+    && runA.ruleVersionId === runB.ruleVersionId
+    && JSON.stringify(runA.program) === JSON.stringify(runB.program)
+    && JSON.stringify(runA.config.manual) === JSON.stringify(runB.config.manual)
+    && JSON.stringify(runA.config.events) === JSON.stringify(runB.config.events)
+
   const metaRows: CompareMetaRow[] = [
     { label: '所属实验', a: expA.title, b: expB.title, same: expA.id === expB.id },
     { label: '世界线', a: branchName(expA.branchId), b: branchName(expB.branchId), same: expA.branchId === expB.branchId },
     { label: '基线修订', a: `修订 ${expA.basisRevision}`, b: `修订 ${expB.basisRevision}`, same: expA.basisRevision === expB.basisRevision },
-    { label: '规则与模式', a: `${runA.config.mode} · ${ruleDescriptor(runA)}`, b: `${runB.config.mode} · ${ruleDescriptor(runB)}`, same: runA.config.mode === runB.config.mode && ruleDescriptor(runA) === ruleDescriptor(runB) },
+    { label: '规则与模式', a: `${runA.config.mode} · ${ruleDescriptor(runA)}`, b: `${runB.config.mode} · ${ruleDescriptor(runB)}`, same: sameRuleSpec },
     { label: '引擎与种子', a: `v${runA.engineVersion} · 种子 ${runA.config.seed}`, b: `v${runB.engineVersion} · 种子 ${runB.config.seed}`, same: runA.engineVersion === runB.engineVersion && runA.config.seed === runB.config.seed },
     { label: '起点与步长', a: `刻度 ${expA.startTick} · 步长 ${expA.stepTicks}`, b: `刻度 ${expB.startTick} · 步长 ${expB.stepTicks}`, same: expA.startTick === expB.startTick && expA.stepTicks === expB.stepTicks },
     { label: '实际执行', a: `${modelA.lastStep} / ${runA.config.steps} 步（${endReasonLabel(modelA.endReason)}）`, b: `${modelB.lastStep} / ${runB.config.steps} 步（${endReasonLabel(modelB.endReason)}）`, same: modelA.lastStep === modelB.lastStep && modelA.endReason === modelB.endReason },

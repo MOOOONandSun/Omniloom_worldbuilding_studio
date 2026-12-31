@@ -6,7 +6,7 @@ import { buildComparisonModel, scalarAtTick } from './compare'
 import type { ComparisonModel } from './compare'
 import { formatSignedDelta } from './playback'
 import { PlaybackTrajectoryChart } from './playback-panel'
-import { formatScalar, runStateLabels } from './types'
+import { formatScalar, mergePagedItems, runStateLabels } from './types'
 import type { ExperimentDetail, ExperimentSummary, PageResult, ReproduceResult, RunDetail, RunOverview } from './types'
 
 const COMPARE_COLORS = [
@@ -220,7 +220,11 @@ export function SimulationComparePanel({
   expA,
   runA,
   runsOfExpA,
+  runsOfExpANextOffset = null,
+  onLoadMoreRunsA,
   experiments,
+  experimentsNextOffset = null,
+  onLoadMoreExperiments,
   branchName,
   restoredElsewhere = false,
   onClose,
@@ -231,7 +235,11 @@ export function SimulationComparePanel({
   expA: ExperimentDetail
   runA: RunDetail
   runsOfExpA: RunOverview[]
+  runsOfExpANextOffset?: number | null
+  onLoadMoreRunsA?: () => void
   experiments: ExperimentSummary[]
+  experimentsNextOffset?: number | null
+  onLoadMoreExperiments?: () => void
   branchName: (id: string) => string
   restoredElsewhere?: boolean
   onClose: () => void
@@ -242,9 +250,13 @@ export function SimulationComparePanel({
   const [bRunId, setBRunId] = useState(defaultBRunId)
   const [bExpDetail, setBExpDetail] = useState<ExperimentDetail | undefined>(() => (bExpId === expA.id ? expA : undefined))
   const [bRuns, setBRuns] = useState<RunOverview[]>(() => (bExpId === expA.id ? runsOfExpA : []))
+  const [bRunsNextOffset, setBRunsNextOffset] = useState<number | null>(() => (bExpId === expA.id ? runsOfExpANextOffset : null))
+  const [bRunsLoadingMore, setBRunsLoadingMore] = useState(false)
   const [bRunDetail, setBRunDetail] = useState<RunDetail | undefined>(undefined)
-  const [bLoading, setBLoading] = useState(false)
+  const [bExpLoading, setBExpLoading] = useState(false)
+  const [bRunLoading, setBRunLoading] = useState(false)
   const [bError, setBError] = useState('')
+  const bLoading = bExpLoading || bRunLoading
   const [bRetryNonce, setBRetryNonce] = useState(0)
   const [cursorIdx, setCursorIdx] = useState(0)
   const [selectedKeys, setSelectedKeys] = useState<string[]>([])
@@ -269,19 +281,22 @@ export function SimulationComparePanel({
   // Keep same-exp B list synced when expA changes; cancel in-flight stale requests cleanly
   useEffect(() => {
     const reqId = ++expReqRef.current
+    setBRunsLoadingMore(false)
     if (bExpId === expA.id) {
-      setBLoading(false)
+      setBExpLoading(false)
       setBError('')
       setBExpDetail(expA)
       setBRuns(runsOfExpA)
+      setBRunsNextOffset(runsOfExpANextOffset)
       setBRunId(prev => runsOfExpA.some(r => r.id === prev) ? prev : (runsOfExpA.find(r => r.id !== runA.id)?.id ?? ''))
       return () => { expReqRef.current += 1 }
     }
     const controller = new AbortController()
-    setBLoading(true)
+    setBExpLoading(true)
     setBError('')
     setBExpDetail(undefined)
     setBRuns([])
+    setBRunsNextOffset(null)
     setBRunId('')
     setBRunDetail(undefined)
     Promise.all([
@@ -291,18 +306,43 @@ export function SimulationComparePanel({
       if (reqId !== expReqRef.current) return
       setBExpDetail(detail)
       setBRuns(page.items)
+      setBRunsNextOffset(page.nextOffset)
       setBRunId(page.items[0]?.id ?? '')
-      setBLoading(false)
+      setBExpLoading(false)
     }, err => {
       if (reqId !== expReqRef.current || controller.signal.aborted) return
       setBError(err instanceof Error ? err.message : '读取 B 侧实验失败')
-      setBLoading(false)
+      setBExpLoading(false)
     })
     return () => {
       expReqRef.current += 1
       controller.abort()
     }
-  }, [root, bExpId, expA, runsOfExpA, runA.id, bRetryNonce])
+  }, [root, bExpId, expA, runsOfExpA, runsOfExpANextOffset, runA.id, bRetryNonce])
+
+  async function loadMoreBRuns() {
+    if (bRunsNextOffset === null || bRunsLoadingMore) return
+    if (bExpId === expA.id) {
+      onLoadMoreRunsA?.()
+      return
+    }
+    const reqId = expReqRef.current
+    const offset = bRunsNextOffset
+    setBRunsLoadingMore(true)
+    try {
+      const page = await request<PageResult<RunOverview>>(`${root}/v04/experiments/${bExpId}/runs?limit=50&offset=${offset}`)
+      if (reqId !== expReqRef.current) return
+      setBRuns(prev => mergePagedItems(prev, page.items, true))
+      setBRunsNextOffset(page.nextOffset)
+    } catch (err) {
+      if (reqId !== expReqRef.current) return
+      setBError(err instanceof Error ? err.message : '加载更多 B 侧运行失败')
+    } finally {
+      if (reqId === expReqRef.current) setBRunsLoadingMore(false)
+    }
+  }
+
+  const bRunInList = bRuns.some(r => r.id === bRunId)
 
   // Fetch B run detail only when bRunId belongs to currently loaded bExpDetail
   useEffect(() => {
@@ -310,39 +350,41 @@ export function SimulationComparePanel({
     reproReqRef.current += 1
     setReproB(null)
     setReproError('')
-    if (!bExpId || !bRunId || bExpDetail?.id !== bExpId || !bRuns.some(r => r.id === bRunId)) {
+    if (!bExpId || !bRunId || bExpDetail?.id !== bExpId || !bRunInList) {
       setBRunDetail(undefined)
-      setBLoading(false)
+      setBRunLoading(false)
       return () => { runReqRef.current += 1 }
     }
     if (bExpId === expA.id && bRunId === runA.id) {
       setBRunDetail(runA)
       setBError('')
-      setBLoading(false)
+      setBRunLoading(false)
       return () => { runReqRef.current += 1 }
     }
     const controller = new AbortController()
-    setBLoading(true)
+    setBRunLoading(true)
+    setBRunDetail(undefined)
     setBError('')
     request<RunDetail>(`${root}/v04/experiments/${bExpId}/runs/${bRunId}`, 'GET', undefined, { signal: controller.signal }).then(detail => {
       if (reqId !== runReqRef.current) return
       setBRunDetail(detail)
-      setBLoading(false)
+      setBRunLoading(false)
     }, err => {
       if (reqId !== runReqRef.current || controller.signal.aborted) return
+      setBRunDetail(undefined)
       setBError(err instanceof Error ? err.message : '读取 B 侧运行详情失败')
-      setBLoading(false)
+      setBRunLoading(false)
     })
     return () => {
       runReqRef.current += 1
       controller.abort()
     }
-  }, [root, bExpId, bRunId, bExpDetail?.id, bRuns, expA.id, runA, bRetryNonce])
+  }, [root, bExpId, bRunId, bExpDetail?.id, bRunInList, expA.id, runA, bRetryNonce])
 
   const comparison = useMemo(() => {
-    if (!bExpDetail || !bRunDetail) return null
+    if (!bExpDetail || !bRunDetail || bExpDetail.id !== bExpId || bRunDetail.id !== bRunId || bError) return null
     return buildComparisonModel(expA, runA, bExpDetail, bRunDetail, branchName)
-  }, [expA, runA, bExpDetail, bRunDetail, branchName])
+  }, [expA, runA, bExpDetail, bRunDetail, bExpId, bRunId, bError, branchName])
 
   const model = comparison?.ok ? comparison.model : null
 
@@ -414,8 +456,17 @@ export function SimulationComparePanel({
               ))}
             </select>
           </label>
+          {experimentsNextOffset !== null && onLoadMoreExperiments && (
+            <button type="button" className="quiet" onClick={onLoadMoreExperiments}>
+              加载更多 B 侧实验
+            </button>
+          )}
           <label>选择 B 侧运行
-            <select aria-label="选择 B 侧运行" value={bRunId} onChange={e => setBRunId(e.target.value)} disabled={!bRuns.length}>
+            <select aria-label="选择 B 侧运行" value={bRunId} onChange={e => {
+              setBRunId(e.target.value)
+              setBRunDetail(undefined)
+              setBError('')
+            }} disabled={!bRuns.length}>
               <option value="">{bRuns.length ? '请选择一次已保存运行' : '该实验暂无运行'}</option>
               {bRuns.map((r, idx) => (
                 <option key={r.id} value={r.id}>
@@ -424,6 +475,11 @@ export function SimulationComparePanel({
               ))}
             </select>
           </label>
+          {bRunsNextOffset !== null && (
+            <button type="button" className="quiet" disabled={bRunsLoadingMore} onClick={() => void loadMoreBRuns()}>
+              {bRunsLoadingMore ? '加载更多 B 侧运行中…' : '加载更多 B 侧运行'}
+            </button>
+          )}
         </div>
       </div>
     </div>
@@ -536,6 +592,7 @@ export function SimulationComparePanel({
                     const bText = !spec.inB ? '未绑定' : vb === undefined ? '无该步' : formatScalar(vb, spec.unitB)
                     let diffCell = '—'
                     if (spec.unitMismatch) diffCell = `单位不同（${spec.unitA || '无'} vs ${spec.unitB || '无'}）`
+                    else if (spec.unitUnverified) diffCell = '不可比（跨实验未标单位）'
                     else if (spec.typeMismatch) diffCell = '类型不同'
                     else if (va === undefined || vb === undefined) diffCell = '不可比（缺步）'
                     else if (typeof va === 'number' && typeof vb === 'number') {
@@ -544,7 +601,7 @@ export function SimulationComparePanel({
                     } else {
                       diffCell = va === vb ? '一致' : '值不同'
                     }
-                    const isDifferent = va !== undefined && vb !== undefined && va !== vb && !spec.unitMismatch && !spec.typeMismatch
+                    const isDifferent = va !== undefined && vb !== undefined && va !== vb && !spec.unitMismatch && !spec.unitUnverified && !spec.typeMismatch
                     return <tr key={spec.key} data-diff={isDifferent ? 'true' : undefined}>
                       <td><span className="sim-binding-key">{spec.key}</span></td>
                       <td>{aText}</td>

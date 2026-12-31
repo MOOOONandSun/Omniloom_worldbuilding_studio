@@ -512,10 +512,10 @@ async function runLocalV1Suite() {
       assert.equal(tab2State.hasStalePreview, false, 'Tab 2 stale import preview must be cleared on restore')
 
       // Tab 1 undoes restore using the automatically created safety copy
-      await until(() => tab.eval(() => document.body.innerText.includes('恢复前副本')), 'safety backup listed')
+      await until(() => tab.eval(() => document.body.innerText.includes('安全副本')), 'safety backup listed')
       await tab.eval(() => {
         const entries = [...document.querySelectorAll('.backup-entry')]
-        const safety = entries.find(el => el.innerText.includes('恢复前副本'))
+        const safety = entries.find(el => el.innerText.includes('安全副本'))
         safety?.querySelector('button')?.click()
       })
       await tab.shows('备份后新增的临时界', '.backup-preview')

@@ -17,7 +17,7 @@ import { SimulationComparePanel } from './compare-panel'
 import { validateAndBuildPlayback } from './playback'
 import { PlaybackTrajectoryChart, SimulationPlaybackPanel } from './playback-panel'
 import { SimulationQuickWizard } from './quick-wizard'
-import { wizardPresets } from './wizard'
+import { isWizardPresetAvailable, presetTemplateRequirement, wizardPresets } from './wizard'
 import type { WizardPresetId } from './wizard'
 import {
   blockerLabels, engineModeLabels, formatScalar, mergePagedItems, runStateLabels,
@@ -268,22 +268,50 @@ function SimulationWorkbench({
   const [playbackOpen, setPlaybackOpen] = useState(false)
   const [compareOpen, setCompareOpen] = useState(false)
   const [wizardOpen, setWizardOpen] = useState(false)
+  const [wizardDirty, setWizardDirty] = useState(false)
   const [wizardPreset, setWizardPreset] = useState<WizardPresetId>('granary')
   const autoOpenPlaybackRunRef = useRef<string | null>(null)
   const approvalRef = useRef<HTMLDivElement>(null)
   const receiptRef = useRef<HTMLDivElement>(null)
 
-  const formDirty = (creatingExp && (!!expTitle.trim() || !!expNote.trim() || expBindings.length > 0))
+  const unitShortcuts = useMemo(() => calendarUnitTicks(calendar), [calendar])
+  const defaultStepTicksStr = String(unitShortcuts[0]?.ticks ?? 1)
+  const templatesReady = !templatesRemote.error && templatesRemote.value !== undefined
+
+  const formDirty = (creatingExp && (
+    !!expTitle.trim()
+    || !!expNote.trim()
+    || expBindings.length > 0
+    || expStartDate.tick !== 0
+    || expStepTicks !== defaultStepTicksStr
+  ))
     || !!editExp
-    || (runOpen && (manualEdits.length > 0 || manualEvents.length > 0 || (ruleSource === 'inline' && inlineProgram.rules.length > 0)))
+    || (wizardOpen && wizardDirty)
+    || (runOpen && (
+      manualEdits.length > 0
+      || manualEvents.length > 0
+      || (ruleSource === 'inline' && inlineProgram.rules.length > 0)
+      || runMode !== 'rules'
+      || runSteps !== '5'
+      || runSeed !== '0'
+      || ruleSource !== 'builtin'
+      || builtinKey !== 'fixed-growth'
+    ))
 
   useEffect(() => {
     onDirtyChange?.(formDirty)
     return () => onDirtyChange?.(false)
   }, [formDirty])
 
+  const expItemsRef = useRef<ExperimentSummary[]>(expItems)
+  expItemsRef.current = expItems
+
   useEffect(() => {
-    if (initialExperimentId) setSelectedExpId(initialExperimentId)
+    if (!initialExperimentId) return
+    setSelectedExpId(initialExperimentId)
+    if (!expItemsRef.current.some(e => e.id === initialExperimentId)) {
+      setRefreshKey(k => k + 1)
+    }
   }, [initialExperimentId])
 
   useEffect(() => {
@@ -471,7 +499,6 @@ function SimulationWorkbench({
   useEffect(() => { if (restoredElsewhere) { setPlaybackOpen(false); setCompareOpen(false) } }, [restoredElsewhere])
 
   const activeEntities = useMemo(() => overview.entities.filter(e => !e.archivedAt), [overview.entities])
-  const unitShortcuts = useMemo(() => calendarUnitTicks(calendar), [calendar])
   const branchName = (id: string) => {
     const found = (allBranches ?? branches).find(b => b.id === id)
     if (!found) return '未知世界线'
@@ -528,9 +555,10 @@ function SimulationWorkbench({
   function submitExperiment() {
     if (readOnly || !expTitle.trim() || expStartDate.tick === null || expStartDate.error) return
     run(async () => {
-      const stepTicks = Math.trunc(Number(expStepTicks))
-      if (!expStepTicks.trim() || !Number.isSafeInteger(stepTicks) || stepTicks < 1 || stepTicks > capabilities.limits.stepTicks) {
-        throw Error(`每步跨越刻度数须为 1 至 ${capabilities.limits.stepTicks} 之间的整数。`)
+      const rawStepTicks = expStepTicks.trim()
+      const stepTicks = Number(rawStepTicks)
+      if (!rawStepTicks || !Number.isSafeInteger(stepTicks) || stepTicks < 1 || stepTicks > capabilities.limits.stepTicks) {
+        throw Error(`每步跨越刻度数须为 1 至 ${capabilities.limits.stepTicks} 之间的整数，不能填写小数或超出范围。`)
       }
       const bindings = expBindings.map(row => {
         const key = row.key.trim()
@@ -582,21 +610,43 @@ function SimulationWorkbench({
 
   function submitRun() {
     if (readOnly || !expDetail) return
-    const steps = Math.max(1, Math.min(capabilities.limits.steps, Math.trunc(Number(runSteps) || 1)))
-    const seedVal = Math.max(0, Math.min(0xffffffff, Math.trunc(Number(runSeed) || 0)))
     run(async () => {
-      const manual = runMode === 'rules' ? [] : manualEdits.map(m => ({
-        step: Math.max(1, Math.min(steps, Math.trunc(Number(m.step) || 1))),
-        key: m.key,
-        value: parseManualScalar(m.key, m.value),
-      }))
+      const rawSteps = runSteps.trim()
+      const steps = Number(rawSteps)
+      if (!rawSteps || !Number.isInteger(steps) || steps < 1 || steps > capabilities.limits.steps) {
+        throw Error(`推演步数须为 1 至 ${capabilities.limits.steps} 之间的整数，不能填写小数或超出范围。`)
+      }
+      const rawSeed = runSeed.trim()
+      const seedVal = Number(rawSeed)
+      if (!rawSeed || !Number.isInteger(seedVal) || seedVal < 0 || seedVal > 0xffffffff) {
+        throw Error('随机种子须为 0 至 4294967295 之间的整数。')
+      }
+      const manual = runMode === 'rules' ? [] : manualEdits.map((m, idx) => {
+        const rawEditStep = m.step.trim()
+        const editStep = Number(rawEditStep)
+        if (!rawEditStep || !Number.isInteger(editStep) || editStep < 1 || editStep > steps) {
+          throw Error(`第 ${idx + 1} 条手动变更的步数须为 1 至 ${steps} 之间的整数。`)
+        }
+        return {
+          step: editStep,
+          key: m.key,
+          value: parseManualScalar(m.key, m.value),
+        }
+      })
       const events = runMode === 'rules' ? [] : manualEvents
         .filter(ev => ev.title.trim())
-        .map(ev => ({
-          step: Math.max(1, Math.min(steps, Math.trunc(Number(ev.step) || 1))),
-          title: ev.title.trim(),
-          description: ev.description.trim(),
-        }))
+        .map((ev, idx) => {
+          const rawEvStep = ev.step.trim()
+          const evStep = Number(rawEvStep)
+          if (!rawEvStep || !Number.isInteger(evStep) || evStep < 1 || evStep > steps) {
+            throw Error(`第 ${idx + 1} 条预设事件的步数须为 1 至 ${steps} 之间的整数。`)
+          }
+          return {
+            step: evStep,
+            title: ev.title.trim(),
+            description: ev.description.trim(),
+          }
+        })
       const payload: Record<string, unknown> = {
         mode: runMode,
         steps,
@@ -864,14 +914,19 @@ function SimulationWorkbench({
             branchId={activeBranchId}
             branchName={branchName(activeBranchId)}
             calendar={calendar}
+            templates={templates}
+            templatesReady={templatesReady}
+            templatesError={templatesRemote.error}
             defaultStartTick={0}
             defaultStepTicks={unitShortcuts[0]?.ticks ?? 1}
             readOnly={readOnly}
             restoredElsewhere={restoredElsewhere}
             initialPreset={wizardPreset}
+            onDirtyChange={setWizardDirty}
             onClose={() => setWizardOpen(false)}
             onCompleted={(expId, runId) => {
               setWizardOpen(false)
+              setWizardDirty(false)
               setShowTrash(false)
               autoOpenPlaybackRunRef.current = runId
               setSelectedExpId(expId)
@@ -1075,17 +1130,28 @@ function SimulationWorkbench({
                 <div className="sim-empty-scenarios" aria-label="30 秒试一试入口">
                   <b>30 秒试一试（不改动世界观，点选只填参数）</b>
                   <div className="sim-wiz-pills">
-                    {wizardPresets.filter(p => p.group === 'scenario').map(p => (
-                      <button
-                        key={p.id}
-                        type="button"
-                        className="sim-wiz-preset"
-                        onClick={() => { setWizardPreset(p.id); setWizardOpen(true) }}
-                      >
-                        <b>{p.title}</b>
-                        <span>{p.tagline}</span>
-                      </button>
-                    ))}
+                    {wizardPresets.filter(p => p.group === 'scenario').map(p => {
+                      const available = presetTemplateRequirement(p.id) === null
+                        ? true
+                        : (templatesReady && isWizardPresetAvailable(p.id, templates))
+                      const fallbackHint = templatesRemote.error
+                        ? '内置模板读取失败'
+                        : !templatesReady
+                          ? '正在核对模板…'
+                          : '当前服务缺少匹配模板'
+                      return (
+                        <button
+                          key={p.id}
+                          type="button"
+                          className="sim-wiz-preset"
+                          disabled={!available}
+                          onClick={() => { setWizardPreset(p.id); setWizardOpen(true) }}
+                        >
+                          <b>{p.title}</b>
+                          <span>{available ? p.tagline : fallbackHint}</span>
+                        </button>
+                      )
+                    })}
                   </div>
                 </div>
               )}
@@ -1491,7 +1557,11 @@ function SimulationWorkbench({
                     expA={expDetail}
                     runA={activeRun}
                     runsOfExpA={runs}
+                    runsOfExpANextOffset={runsNextOffset}
+                    onLoadMoreRunsA={() => { if (runsNextOffset !== null && effectiveExpId) void fetchRunsPage(effectiveExpId, runsNextOffset, true) }}
                     experiments={expItems}
+                    experimentsNextOffset={expNextOffset}
+                    onLoadMoreExperiments={loadMoreExperiments}
                     branchName={branchName}
                     restoredElsewhere={restoredElsewhere}
                     onClose={() => setCompareOpen(false)}
@@ -1597,6 +1667,12 @@ function SimulationWorkbench({
                         </div>
                       </div>
 
+                      {review.token === null && review.blockers.some(b => b.code === 'NO_WRITABLE_OUTPUT') && (
+                        <p role="status" className="v03-pill gold" style={{ alignSelf: 'flex-start' }}>
+                          结果仅供沙盒查看（无绑定的正史事实变化或拟写事件，不提供采纳写入）
+                        </p>
+                      )}
+
                       {!!review.blockers.length && (
                         <ul className="v03-list" role="alert" aria-label="采纳阻挡原因">
                           {review.blockers.map((b, i) => (
@@ -1664,12 +1740,14 @@ function SimulationWorkbench({
 
                       {activeRun.state === 'pending' && !readOnly && !expDetail.archivedAt && (
                         <div className="wrap">
-                          <button
-                            type="button"
-                            className="primary"
-                            disabled={!review.token || review.blockers.length > 0}
-                            onClick={confirmAccept}
-                          >确认采纳并写入世界线</button>
+                          {!(review.token === null && review.blockers.some(b => b.code === 'NO_WRITABLE_OUTPUT')) && (
+                            <button
+                              type="button"
+                              className="primary"
+                              disabled={!review.token || review.blockers.length > 0}
+                              onClick={confirmAccept}
+                            >确认采纳并写入世界线</button>
+                          )}
                           <button type="button" onClick={confirmDiscard}>放弃本次运行</button>
                         </div>
                       )}
