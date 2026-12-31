@@ -388,26 +388,26 @@ function withSnapshot<T>(db: DatabaseSync, id: string, action: (
   }
 }
 
-function restoreToken(backup: BackupRecord, state: string) {
-  return digest(JSON.stringify([backup.id, backup.checksum, state]))
+function restoreToken(backup: BackupRecord, state: string, generation: string) {
+  return digest(JSON.stringify([generation, backup.id, backup.checksum, state]))
 }
 
-export function previewBackup(db: DatabaseSync, id: string): RestorePreview {
+export function previewBackup(db: DatabaseSync, id: string, generation = ''): RestorePreview {
   return withSnapshot(db, id, (snapshot, backup) => transaction(db, () => ({
-    backup, current: inventory(db), incoming: inventory(snapshot), token: restoreToken(backup, fingerprint(db)),
+    backup, current: inventory(db), incoming: inventory(snapshot), token: restoreToken(backup, fingerprint(db), generation),
   })))
 }
 
-export function restoreBackup(db: DatabaseSync, id: string, token: string): RestoreResult {
+export function restoreBackup(db: DatabaseSync, id: string, token: string, generation = ''): RestoreResult {
   return withSnapshot(db, id, (snapshot, backup, schema) => {
     const stale = () => new ProjectRequestError(409, 'PREVIEW_CHANGED', '数据已改变，请重新预览恢复范围')
-    if (restoreToken(backup, fingerprint(db)) !== token) throw stale()
+    if (restoreToken(backup, fingerprint(db), generation) !== token) throw stale()
     const safety = createBackup(db, 'safety')
     const expected = fingerprint(snapshot)
     return transaction(db, () => {
       verify(db, schema.shape)
       const current = fingerprint(db)
-      if (current !== safety.state || restoreToken(backup, current) !== token) throw stale()
+      if (current !== safety.state || restoreToken(backup, current, generation) !== token) throw stale()
       // Defer the world/main-branch cycle. DDL and data roll back together on any failure.
       db.exec('PRAGMA defer_foreign_keys = ON')
       for (const trigger of schema.triggers) db.exec(`DROP TRIGGER main."${trigger.name}"`)

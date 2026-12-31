@@ -7,6 +7,7 @@ import { apiOrigin, apiPort, devPort, isAllowedRequest } from './local.js'
 import { clientKeyFromRequest, PublicSpaceManager } from './public-spaces.js'
 import type { PublicSpaceSession, PublicTestConfig } from './public-spaces.js'
 import { openStorage } from './storage/index.js'
+import { reserveLocalDatabase } from './storage/maintenance-lock.js'
 import { registerStorageUsage, storageUsagePath } from './storage/routes.js'
 import { registerProjects } from './projects/routes.js'
 import { registerDocuments } from './documents/routes.js'
@@ -57,15 +58,25 @@ export function createApp(options: CreateAppOptions = {}) {
   app.decorateRequest('publicSpace', null)
 
   const { databasePath } = options
+  let releaseDatabase: (() => void) | undefined
   if (!publicSpaces && databasePath !== undefined) {
     app.addHook('onReady', async () => {
-      app.db = openStorage(databasePath)
+      const reservation = reserveLocalDatabase(databasePath)
+      try {
+        app.db = openStorage(reservation.path)
+        releaseDatabase = reservation.release
+      } catch (error) {
+        reservation.release()
+        throw error
+      }
     })
   }
   app.addHook('onClose', async () => {
     publicSpaces?.closeAll()
     app.db?.close()
     app.db = null
+    releaseDatabase?.()
+    releaseDatabase = undefined
   })
 
   app.addHook('onRequest', async (request, reply) => {
