@@ -542,7 +542,7 @@ async function runLocalV11Suite() {
 
     // === 7. Worldlines / Universes / Realms / Snapshots ===
     await tab.click('世界线与快照', 'nav#directory')
-    await tab.shows('支线甲')
+    await tab.shows('支线甲', '[aria-label="世界线列表"]')
     // Rename branch
     await tab.eval(() => {
       const items = [...document.querySelectorAll('.branch-card')]
@@ -552,7 +552,7 @@ async function runLocalV11Suite() {
     })
     await tab.fillInputByLabel('世界线名称', '支线甲·改', '[aria-label="编辑世界线"]')
     await tab.click('保存', '[aria-label="编辑世界线"]')
-    await tab.shows('支线甲·改')
+    await tab.shows('支线甲·改', '[aria-label="世界线列表"]')
     // Archive and restore fork branch
     await tab.eval(() => {
       const items = [...document.querySelectorAll('.branch-card')]

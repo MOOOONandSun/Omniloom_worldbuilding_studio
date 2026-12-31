@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { CalendarPreset, Project, ProjectOverview, TemplatePreview, CreateProject } from '../shared/projects'
 import {
@@ -9,10 +9,10 @@ import { ConfirmDialog, distinguish } from './guide'
 import type { ConfirmRequest } from './guide'
 import { defaultPaletteId, filmPalettes, isFilmPaletteId } from './palettes'
 import type { FilmPaletteId } from './palettes'
-import { Workspace } from './workspace'
 import type { WorkspaceNavigation } from './workspace'
+import { LazyViewSlot } from './lazy-view'
 import { BackupPanel } from './recovery/panel'
-import { describe } from './entity'
+import { describe } from './field-meta'
 import { buildHash, parseHash } from './router'
 import type { AppRoute, WorkspaceRoute } from './router'
 import { formatBytes } from './v05/types'
@@ -21,6 +21,13 @@ import { formatErrorWithCounts } from './v11/types'
 import type { WorldPurgePreview } from './v11/types'
 import './studio.css'
 import './v11/v11.css'
+
+const loadWorkspace = async () => {
+  await import('./zod-csp')
+  const m = await import('./workspace')
+  return { default: m.Workspace }
+}
+const LazyWorkspace = lazy(loadWorkspace)
 
 const storedTheme = remember('theme')
 const initialTheme: 'light' | 'dark' = storedTheme === 'dark' || storedTheme === 'light'
@@ -306,7 +313,8 @@ function Studio() {
       const current = projectRef.current
       if (current && target.kind === 'world' && target.worldId === current.project.id) {
         syncHash(target, true)
-        workspaceNav.current?.navigate(target.inner)
+        if (workspaceNav.current) workspaceNav.current.navigate(target.inner)
+        else setInitialInner(target.inner)
         return
       }
       if (current && workspaceNav.current?.hasUnsaved()) {
@@ -567,21 +575,31 @@ function Studio() {
             <button type="submit" className="primary" disabled={busy}>进入测试空间</button>
           </form>
         </main>
-      ) : project ? <Workspace
+      ) : project ? <LazyViewSlot
         key={project.project.id + ':' + restoreVersion}
-        initial={project}
-        initialRoute={initialInner}
-        pro={pro}
-        publicMode={publicMode}
+        label="世界观工作台"
+        initialComponent={LazyWorkspace}
+        retryLoader={loadWorkspace}
+        exportName="Workspace"
+        resetKey={project.project.id + ':' + restoreVersion}
         restoredElsewhere={restoredElsewhere}
-        theme={theme}
-        onToggleTheme={toggleTheme}
-        onSetPro={setMode}
-        run={run}
-        leave={home}
-        navigation={workspaceNav}
-        onRouteChange={(inner, replace) => syncHash({ kind: 'world', worldId: project.project.id, inner }, replace)}
-        onProjectUpdated={updated => list(prev => prev?.map(item => item.id === updated.id ? updated : item))}
+        backLabel="返回我的世界观"
+        onBack={home}
+        componentProps={{
+          initial: project,
+          initialRoute: initialInner,
+          pro,
+          publicMode,
+          restoredElsewhere,
+          theme,
+          onToggleTheme: toggleTheme,
+          onSetPro: setMode,
+          run,
+          leave: home,
+          navigation: workspaceNav,
+          onRouteChange: (inner, replace) => syncHash({ kind: 'world', worldId: project.project.id, inner }, replace),
+          onProjectUpdated: updated => list(prev => prev?.map(item => item.id === updated.id ? updated : item)),
+        }}
       /> :
         <main className="home">
           <div className="hero"><small>{publicMode ? `测试空间 · ${session?.spaceLabel}` : '织界工作台'}</small>

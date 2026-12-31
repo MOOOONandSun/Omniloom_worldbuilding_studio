@@ -963,6 +963,45 @@ button.help {
   .doc-reader { padding: 14px; }
 }
 
+.lazy-view-loading {
+  margin: 18px 0;
+  padding: 20px 22px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 12px;
+  background: var(--surface-alt);
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.lazy-view-error {
+  margin: 18px 0;
+  padding: 18px 20px;
+  border: 1px solid color-mix(in srgb, var(--danger-ink) 45%, var(--line));
+  border-radius: 12px;
+  background: var(--surface-elevated);
+  display: grid;
+  gap: 10px;
+}
+
+.lazy-view-error h3 {
+  margin: 0;
+  color: var(--danger-ink);
+  font-size: 16px;
+}
+
+.lazy-view-error p {
+  margin: 0;
+  line-height: 1.6;
+}
+
+.lazy-view-unsaved {
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--gold) 14%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--gold) 45%, var(--line));
+  font-size: 13.5px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }
 }

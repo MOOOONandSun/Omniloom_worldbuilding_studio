@@ -8,15 +8,12 @@ import { request } from '../api'
 import { distinguish } from '../guide'
 import { CalendarDateInput, formatEventTime } from '../time/date-input'
 import { fieldLabel } from '../v03/types'
+import { historySections, isHistorySection } from '../sections'
+import type { HistorySection } from '../sections'
 import './history.css'
 
-export const historySections = {
-  timeline: '历史时间线', graph: '知识图谱', checks: '一致性检查', revisions: '创作修订',
-} as const
-export type HistorySection = keyof typeof historySections
-export function isHistorySection(section: string | undefined): section is HistorySection {
-  return section !== undefined && Object.hasOwn(historySections, section)
-}
+export { historySections, isHistorySection }
+export type { HistorySection }
 
 export const statusLabels: Record<CanonStatus, string> = { canon: '正史', draft: '草稿', noncanon: '非正史', abandoned: '废弃' }
 export type HistoryProps = {

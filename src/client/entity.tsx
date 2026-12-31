@@ -6,13 +6,9 @@ import { formatErrorMessage, request } from './api'
 import { formatEventTime } from './time/date-input'
 import { statusLabels } from './time/editor'
 import { fieldLabel } from './v03/types'
+import { cards, describe, kinds, times } from './field-meta'
 
-export const kinds = { text: '文本', number: '数值', boolean: '布尔值', reference: '实体引用' }
-export const cards = { single: '单值', multi: '多值' }
-export const times = { static: '静态', dynamic: '动态' }
-export function describe(f: Pick<FieldDefinition, 'valueKind' | 'cardinality' | 'temporalMode'>) {
-  return [kinds[f.valueKind], cards[f.cardinality], times[f.temporalMode]].join(' · ')
-}
+export { cards, describe, kinds, times }
 type Input = { kind: FactValue['kind']; raw: string }
 type Entry = { values: Input[]; source: string }
 export type Draft = {

@@ -12,33 +12,14 @@ import { formatErrorMessage, request, RequestError } from '../api'
 import type { Run } from '../main'
 import { OwnerAttachments } from '../v05/attachments'
 import type { V05Capabilities } from '../v05/types'
-import { SingleTrashPurgeDialog } from '../v11/trash-panel'
-import type { SinglePurgeTarget } from '../v11/trash-panel'
+import { SingleTrashPurgeDialog } from '../v11/purge-dialog'
+import type { SinglePurgeTarget } from '../v11/purge-dialog'
+import { blankDocumentInput as blank, documentDirty, documentDraftFromSaved as fromSaved } from './draft'
+import type { DocumentDraft, DocumentsNavigation } from './draft'
 import '../v11/v11.css'
 
-export interface DocumentDraft {
-  base?: DocumentDetail
-  newId?: string
-  input: DocumentInput
-  tag: string
-  changed?: boolean
-}
-
-export interface DocumentsNavigation {
-  open: (id: string, force?: boolean) => void
-}
-
-const blank: DocumentInput = { title: '', body: '', tags: [], entityIds: [] }
-
-function fromSaved(base: DocumentDetail): DocumentDraft {
-  const { title, body, tags, entityIds } = base
-  return { base, input: { title, body, tags, entityIds }, tag: '' }
-}
-
-export function documentDirty(draft?: DocumentDraft) {
-  return !!draft && (draft.changed || !!draft.tag ||
-    JSON.stringify(draft.input) !== JSON.stringify(draft.base ? fromSaved(draft.base).input : blank))
-}
+export { documentDirty }
+export type { DocumentDraft, DocumentsNavigation }
 
 interface Props {
   active: boolean
@@ -60,11 +41,13 @@ interface Props {
   onOpenWorldTrash?: () => void
   run: Run
   navigation?: Ref<DocumentsNavigation>
+  pendingOpen?: { id: string; force?: boolean; nonce: number }
+  onPendingOpenHandled?: () => void
   onActiveDocChange?: (id?: string) => void
 }
 
 export function DocumentsView({
-  active, pro, readOnly, projectId, root, branchRoot, v05Capabilities, attachmentsRefreshToken, entities, overview, calendar, timeSelection, onTimeSelection, draft, setDraft, openEntity, onOpenWorldTrash, run, navigation, onActiveDocChange,
+  active, pro, readOnly, projectId, root, branchRoot, v05Capabilities, attachmentsRefreshToken, entities, overview, calendar, timeSelection, onTimeSelection, draft, setDraft, openEntity, onOpenWorldTrash, run, navigation, pendingOpen, onPendingOpenHandled, onActiveDocChange,
 }: Props) {
   const url = root + '/documents'
   const refRoot = branchRoot ?? root
@@ -134,6 +117,14 @@ export function DocumentsView({
   useImperativeHandle(navigation, () => ({
     open: (id: string, force = false) => edit(id, force),
   }))
+
+  const lastHandledNonce = useRef(0)
+  useEffect(() => {
+    if (!pendingOpen || pendingOpen.nonce === lastHandledNonce.current) return
+    lastHandledNonce.current = pendingOpen.nonce
+    edit(pendingOpen.id, !!pendingOpen.force)
+    onPendingOpenHandled?.()
+  }, [pendingOpen?.nonce])
 
   function withTag(current: DocumentDraft): DocumentInput {
     const tag = current.tag.trim()

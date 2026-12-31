@@ -1,47 +1,78 @@
 import { Categories, ConfirmDialog, Help, distinguish } from './guide'
 import type { ConfirmRequest } from './guide'
 import type { EntryResult } from '../shared/projects'
-import { useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
+import { lazy, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
 import type { Ref } from 'react'
 import type { Project, ProjectOverview, EntityDetail, NamedDefinition, FieldDefinition, DefineField } from '../shared/projects'
 import { request, remember, RequestError } from './api'
-import { CommandPalette } from './command-palette'
 import type { CommandItem } from './command-palette'
 import { EntityForm, RelatedEvents, cards, times, kinds, describe, draft, dirty, payload } from './entity'
 import type { Draft } from './entity'
+import { LazyViewSlot } from './lazy-view'
 import type { Run } from './main'
-import { documentDirty, DocumentsView } from './documents/view'
-import type { DocumentDraft, DocumentsNavigation } from './documents/view'
-import { TimeView } from './time/view'
+import { documentDirty } from './documents/draft'
+import type { DocumentDraft, DocumentsNavigation } from './documents/draft'
 import type { TimeSelection, TimeNavigation } from './time/view'
 import type { TimeDraft } from './time/editor'
-import { CalendarPanel } from './time/calendar-panel'
 import { defaultPrecision, fallbackCalendar } from './time/date-input'
 import { parseTick } from '../shared/time'
-import { eventDirty, EventsView } from './events/view'
-import type { EventDraft, EventsNavigation } from './events/view'
+import { eventDirty } from './events/draft'
+import type { EventDraft, EventsNavigation } from './events/draft'
 import type { WorkspaceRoute } from './router'
 import { historySections, isHistorySection } from './history/common'
 import type { HistorySection } from './history/common'
-import { TimelineView } from './history/timeline'
-import { GraphView } from './history/graph'
-import { ChecksView, RevisionsView } from './history/checks-revisions'
-import { DefinitionsManager } from './v03/definitions'
-import { MapsView } from './v03/maps'
-import { WorldlinesView } from './v03/worldlines'
-import { KnowledgeView } from './v03/knowledge'
-import { NovelsView } from './v03/novels'
-import { StoryThreadsView } from './v03/story-threads'
 import { fieldLabel, isV03Section, v03Sections } from './v03/types'
 import type { V03Capabilities, V03Section, WorldlineBranch } from './v03/types'
-import { SimulationView } from './v04/simulation'
 import type { V04Capabilities } from './v04/types'
 import { probeV05Capabilities } from './v05/api'
-import { AttachmentsLibraryView, OwnerAttachments, SlotImageControl } from './v05/attachments'
 import type { V05Capabilities } from './v05/types'
-import { SingleTrashPurgeDialog, WorldTrashView } from './v11/trash-panel'
-import type { SinglePurgeTarget } from './v11/trash-panel'
+import type { SinglePurgeTarget } from './v11/purge-dialog'
+import './v03/v03.css'
 import './v11/v11.css'
+
+const loadCommandPalette = () => import('./command-palette').then(m => ({ default: m.CommandPalette }))
+const loadDocumentsView = () => import('./documents/view').then(m => ({ default: m.DocumentsView }))
+const loadEventsView = () => import('./events/view').then(m => ({ default: m.EventsView }))
+const loadTimeView = () => import('./time/view').then(m => ({ default: m.TimeView }))
+const loadCalendarPanel = () => import('./time/calendar-panel').then(m => ({ default: m.CalendarPanel }))
+const loadTimelineView = () => import('./history/timeline').then(m => ({ default: m.TimelineView }))
+const loadGraphView = () => import('./history/graph').then(m => ({ default: m.GraphView }))
+const loadChecksView = () => import('./history/checks-revisions').then(m => ({ default: m.ChecksView }))
+const loadRevisionsView = () => import('./history/checks-revisions').then(m => ({ default: m.RevisionsView }))
+const loadDefinitionsManager = () => import('./v03/definitions').then(m => ({ default: m.DefinitionsManager }))
+const loadMapsView = () => import('./v03/maps').then(m => ({ default: m.MapsView }))
+const loadWorldlinesView = () => import('./v03/worldlines').then(m => ({ default: m.WorldlinesView }))
+const loadKnowledgeView = () => import('./v03/knowledge').then(m => ({ default: m.KnowledgeView }))
+const loadNovelsView = () => import('./v03/novels').then(m => ({ default: m.NovelsView }))
+const loadStoryThreadsView = () => import('./v03/story-threads').then(m => ({ default: m.StoryThreadsView }))
+const loadSimulationView = () => import('./v04/simulation').then(m => ({ default: m.SimulationView }))
+const loadSlotImageControl = () => import('./v05/attachments').then(m => ({ default: m.SlotImageControl }))
+const loadOwnerAttachments = () => import('./v05/attachments').then(m => ({ default: m.OwnerAttachments }))
+const loadAttachmentsLibraryView = () => import('./v05/attachments-library').then(m => ({ default: m.AttachmentsLibraryView }))
+const loadWorldTrashView = () => import('./v11/trash-panel').then(m => ({ default: m.WorldTrashView }))
+const loadSingleTrashPurgeDialog = () => import('./v11/purge-dialog').then(m => ({ default: m.SingleTrashPurgeDialog }))
+
+const LazyCommandPalette = lazy(loadCommandPalette)
+const LazyDocumentsView = lazy(loadDocumentsView)
+const LazyEventsView = lazy(loadEventsView)
+const LazyTimeView = lazy(loadTimeView)
+const LazyCalendarPanel = lazy(loadCalendarPanel)
+const LazyTimelineView = lazy(loadTimelineView)
+const LazyGraphView = lazy(loadGraphView)
+const LazyChecksView = lazy(loadChecksView)
+const LazyRevisionsView = lazy(loadRevisionsView)
+const LazyDefinitionsManager = lazy(loadDefinitionsManager)
+const LazyMapsView = lazy(loadMapsView)
+const LazyWorldlinesView = lazy(loadWorldlinesView)
+const LazyKnowledgeView = lazy(loadKnowledgeView)
+const LazyNovelsView = lazy(loadNovelsView)
+const LazyStoryThreadsView = lazy(loadStoryThreadsView)
+const LazySimulationView = lazy(loadSimulationView)
+const LazySlotImageControl = lazy(loadSlotImageControl)
+const LazyOwnerAttachments = lazy(loadOwnerAttachments)
+const LazyAttachmentsLibraryView = lazy(loadAttachmentsLibraryView)
+const LazyWorldTrashView = lazy(loadWorldTrashView)
+const LazySingleTrashPurgeDialog = lazy(loadSingleTrashPurgeDialog)
 
 export interface WorkspaceNavigation {
   hasUnsaved: () => boolean
@@ -208,6 +239,11 @@ export function Workspace({
   const [records, setRecords] = useState<Record<string, Draft>>({})
   const [documentDraft, setDocumentDraft] = useState<DocumentDraft>()
   const [eventDraft, setEventDraft] = useState<EventDraft>()
+  const [docsMounted, setDocsMounted] = useState(false)
+  const [eventsMounted, setEventsMounted] = useState(false)
+  const [pendingDocOpen, setPendingDocOpen] = useState<{ id: string; force?: boolean; nonce: number }>()
+  const [pendingEventOpenState, setPendingEventOpenState] = useState<{ id: string; force?: boolean; nonce: number }>()
+  const openNonceRef = useRef(0)
   const [eventsVersion, setEventsVersion] = useState(0)
   const timeKey = 'tick.' + project.id
   const precKey = 'prec.' + project.id
@@ -254,17 +290,39 @@ export function Workspace({
 
   const pendingEventOpen = useRef<string | undefined>(undefined)
 
+  function queueDocOpen(id: string, force = false) {
+    if (docsNav.current) docsNav.current.open(id, force)
+    else setPendingDocOpen({ id, force, nonce: ++openNonceRef.current })
+  }
+
+  function queueEventOpen(id: string, force = false) {
+    if (eventsNav.current) eventsNav.current.open(id, force)
+    else setPendingEventOpenState({ id, force, nonce: ++openNonceRef.current })
+  }
+
+  const shouldMountDocs = docsMounted || page === 'documents' || !!documentDraft || !!pendingDocOpen
+  const shouldMountEvents = eventsMounted || page === 'events' || !!eventDraft || !!pendingEventOpenState
+
+  useEffect(() => {
+    if (shouldMountDocs && !docsMounted) setDocsMounted(true)
+  }, [shouldMountDocs, docsMounted])
+
+  useEffect(() => {
+    if (shouldMountEvents && !eventsMounted) setEventsMounted(true)
+  }, [shouldMountEvents, eventsMounted])
+
   useEffect(() => {
     const eventId = pendingEventOpen.current
     if (!eventId) return
     pendingEventOpen.current = undefined
-    eventsNav.current?.open(eventId)
+    setPendingEventOpenState({ id: eventId, force: true, nonce: ++openNonceRef.current })
   }, [activeBranch.id])
 
   function selectBranch(nextId: string, onSwitched?: () => void) {
     if (nextId === activeBranch.id) { onSwitched?.(); return }
     const applySwitch = () => {
       setEventDraft(undefined)
+      setPendingEventOpenState(undefined)
       setTimeDrafts({})
       setTimeSelection(prev => ({ ...prev, revision: '' }))
       setSelectedBranchId(nextId)
@@ -406,7 +464,7 @@ export function Workspace({
         return
       }
       if (stateRef.current.eventsDirty) emitRouteForPage('events')
-      eventsNav.current?.open(eventId)
+      queueEventOpen(eventId)
     })
   }
 
@@ -495,13 +553,13 @@ export function Workspace({
             cancelLabel: '留在当前页',
             onConfirm: () => {
               pageRef.current = 'documents'; setPage('documents'); setMenu(false)
-              docsNav.current?.open(route.id!, true)
+              queueDocOpen(route.id!, true)
             },
           })
           return
         }
         pageRef.current = 'documents'; setPage('documents'); setMenu(false)
-        docsNav.current?.open(route.id, true)
+        queueDocOpen(route.id, true)
       } else {
         pageRef.current = 'documents'; setPage('documents'); setMenu(false); run.focus()
       }
@@ -519,13 +577,13 @@ export function Workspace({
             cancelLabel: '留在当前页',
             onConfirm: () => {
               pageRef.current = 'events'; setPage('events'); setMenu(false)
-              eventsNav.current?.open(route.id!, true)
+              queueEventOpen(route.id!, true)
             },
           })
           return
         }
         pageRef.current = 'events'; setPage('events'); setMenu(false)
-        eventsNav.current?.open(route.id, true)
+        queueEventOpen(route.id, true)
       } else {
         pageRef.current = 'events'; setPage('events'); setMenu(false); run.focus()
       }
@@ -882,192 +940,409 @@ export function Workspace({
         <button type="button" className="primary" onClick={restoreWorld}>恢复世界观</button>
       </div>}
       <div className="content">
-        <DocumentsView active={page === 'documents'} pro={pro} readOnly={worldDeleted} projectId={project.id} root={root} branchRoot={activeBranchRoot} entities={entities}
-          overview={p} calendar={activeCalendar} timeSelection={timeSelection} onTimeSelection={chooseHistoryTime}
-          v05Capabilities={v05Capabilities} attachmentsRefreshToken={attachmentsVersion}
-          draft={documentDraft} setDraft={setDocumentDraft} openEntity={id => open(id)} onOpenWorldTrash={() => go('trash')} run={routeSafeRun}
-          navigation={docsNav} onActiveDocChange={id => { if (pageRef.current === 'documents') onRouteChange({ section: 'docs', id }) }} />
-        <EventsView key={activeBranch.id} active={page === 'events'} pro={pro} readOnly={worldDeleted} projectId={project.id} root={root} branchRoot={activeBranchRoot}
-          calendar={activeCalendar} calendars={calendars} onSelectCalendar={selectCalendar}
-          onOpenCalendarPanel={() => go('calendar')} entities={entities} overview={p} onOpenTimeline={() => go('timeline')}
-          v05Capabilities={v05Capabilities} attachmentsRefreshToken={attachmentsVersion}
-          draft={eventDraft} setDraft={setEventDraft} openEntity={id => open(id)} onOpenWorldTrash={() => go('trash')} run={routeSafeRun}
-          navigation={eventsNav} onActiveEventChange={id => { if (pageRef.current === 'events') onRouteChange({ section: 'events', id }) }}
-          onSaved={() => setEventsVersion(v => v + 1)} onOverviewRefresh={refreshOverview} />
-        {page === 'timeline' && <TimelineView key={'tl:' + activeBranch.id} {...historyProps} version={eventsVersion} />}
-        {page === 'graph' && <GraphView key={'gr:' + activeBranch.id} {...historyProps} />}
-        {page === 'checks' && <ChecksView key={'ck:' + activeBranch.id} {...historyProps} />}
+        {shouldMountDocs && <LazyViewSlot
+          label="自由文档"
+          initialComponent={LazyDocumentsView}
+          retryLoader={loadDocumentsView}
+          exportName="DocumentsView"
+          resetKey={'docs:' + project.id}
+          hidden={page !== 'documents'}
+          hasUnsaved={unsaved > 0}
+          restoredElsewhere={restoredElsewhere}
+          onBack={() => go('about')}
+          silentFallback={page !== 'documents'}
+          componentProps={{
+            active: page === 'documents',
+            pro,
+            readOnly: worldDeleted,
+            projectId: project.id,
+            root,
+            branchRoot: activeBranchRoot,
+            entities,
+            overview: p,
+            calendar: activeCalendar,
+            timeSelection,
+            onTimeSelection: chooseHistoryTime,
+            v05Capabilities,
+            attachmentsRefreshToken: attachmentsVersion,
+            draft: documentDraft,
+            setDraft: setDocumentDraft,
+            openEntity: id => open(id),
+            onOpenWorldTrash: () => go('trash'),
+            run: routeSafeRun,
+            navigation: docsNav,
+            pendingOpen: pendingDocOpen,
+            onPendingOpenHandled: () => setPendingDocOpen(undefined),
+            onActiveDocChange: id => { if (pageRef.current === 'documents') onRouteChange({ section: 'docs', id }) },
+          }}
+        />}
+        {shouldMountEvents && <LazyViewSlot
+          key={activeBranch.id}
+          label="事件"
+          initialComponent={LazyEventsView}
+          retryLoader={loadEventsView}
+          exportName="EventsView"
+          resetKey={'events:' + activeBranch.id}
+          hidden={page !== 'events'}
+          hasUnsaved={unsaved > 0}
+          restoredElsewhere={restoredElsewhere}
+          onBack={() => go('about')}
+          silentFallback={page !== 'events'}
+          componentProps={{
+            active: page === 'events',
+            pro,
+            readOnly: worldDeleted,
+            projectId: project.id,
+            root,
+            branchRoot: activeBranchRoot,
+            calendar: activeCalendar,
+            calendars,
+            onSelectCalendar: selectCalendar,
+            onOpenCalendarPanel: () => go('calendar'),
+            entities,
+            overview: p,
+            onOpenTimeline: () => go('timeline'),
+            v05Capabilities,
+            attachmentsRefreshToken: attachmentsVersion,
+            draft: eventDraft,
+            setDraft: setEventDraft,
+            openEntity: id => open(id),
+            onOpenWorldTrash: () => go('trash'),
+            run: routeSafeRun,
+            navigation: eventsNav,
+            pendingOpen: pendingEventOpenState,
+            onPendingOpenHandled: () => setPendingEventOpenState(undefined),
+            onActiveEventChange: id => { if (pageRef.current === 'events') onRouteChange({ section: 'events', id }) },
+            onSaved: () => setEventsVersion(v => v + 1),
+            onOverviewRefresh: refreshOverview,
+          }}
+        />}
+        {page === 'timeline' && <LazyViewSlot
+          key={'tl:' + activeBranch.id}
+          label="历史时间线"
+          initialComponent={LazyTimelineView}
+          retryLoader={loadTimelineView}
+          exportName="TimelineView"
+          resetKey={'tl:' + activeBranch.id}
+          hasUnsaved={unsaved > 0}
+          restoredElsewhere={restoredElsewhere}
+          onBack={() => go('about')}
+          componentProps={{ ...historyProps, version: eventsVersion }}
+        />}
+        {page === 'graph' && <LazyViewSlot
+          key={'gr:' + activeBranch.id}
+          label="知识图谱"
+          initialComponent={LazyGraphView}
+          retryLoader={loadGraphView}
+          exportName="GraphView"
+          resetKey={'gr:' + activeBranch.id}
+          hasUnsaved={unsaved > 0}
+          restoredElsewhere={restoredElsewhere}
+          onBack={() => go('about')}
+          componentProps={historyProps}
+        />}
+        {page === 'checks' && <LazyViewSlot
+          key={'ck:' + activeBranch.id}
+          label="一致性检查"
+          initialComponent={LazyChecksView}
+          retryLoader={loadChecksView}
+          exportName="ChecksView"
+          resetKey={'ck:' + activeBranch.id}
+          hasUnsaved={unsaved > 0}
+          restoredElsewhere={restoredElsewhere}
+          onBack={() => go('about')}
+          componentProps={historyProps}
+        />}
         {page === 'revisions' && <>
           {isForkBranch && <p className="v03-pill gold" role="status">创作修订对比与回滚仅作用于主线，不影响当前分支世界线。</p>}
-          <RevisionsView {...historyProps} root={root} draftsPending={!!unsaved} onMutation={() => {
-            setTimeSelection(previous => ({ ...previous, revision: '' }))
-            void refreshOverview().catch(() => undefined)
-          }} />
+          <LazyViewSlot
+            label="创作修订"
+            initialComponent={LazyRevisionsView}
+            retryLoader={loadRevisionsView}
+            exportName="RevisionsView"
+            resetKey={'rev:' + project.id}
+            hasUnsaved={unsaved > 0}
+            restoredElsewhere={restoredElsewhere}
+            onBack={() => go('about')}
+            componentProps={{
+              ...historyProps,
+              root,
+              draftsPending: !!unsaved,
+              onMutation: () => {
+                setTimeSelection(previous => ({ ...previous, revision: '' }))
+                void refreshOverview().catch(() => undefined)
+              },
+            }}
+          />
         </>}
-        {page === 'calendar' && <CalendarPanel
-          root={root} pro={pro} readOnly={worldDeleted}
-          calendars={calendars} activeCalendarId={activeCalendar.id}
-          onSelectCalendar={selectCalendar}
-          onRefreshOverview={refreshOverview}
-          onOpenEvent={openEventById}
-          onDirtyChange={setCalendarDirty}
-          run={run}
-        />}
-        {page === 'maps' && <MapsView
-          key={'map:' + activeBranch.id}
-          root={root}
-          branchId={activeBranch.id}
-          branchName={activeBranch.name}
-          overview={p}
-          calendar={activeCalendar}
-          pro={pro}
-          readOnly={worldDeleted}
-          initialMapId={v03Focus.mapId}
-          onOpenEntity={open}
-          onOpenWorldTrash={() => go('trash')}
-          onActiveMapChange={id => {
-            setV03Focus(prev => ({ ...prev, mapId: id }))
-            if (pageRef.current === 'maps') onRouteChange({ section: 'maps', id }, true)
-          }}
-          run={run}
-        />}
-        {page === 'worldlines' && <WorldlinesView
-          root={root}
-          overview={p}
-          calendar={activeCalendar}
-          pro={pro}
-          readOnly={worldDeleted}
-          branches={branches}
-          activeBranchId={activeBranch.id}
-          onSelectBranch={selectBranch}
-          onBranchesChanged={refreshBranches}
-          onOpenEntity={open}
-          run={run}
-        />}
-        {page === 'knowledge' && <KnowledgeView
-          key={'kn:' + activeBranch.id}
-          root={root}
-          branchId={activeBranch.id}
-          branchName={activeBranch.name}
-          overview={p}
-          calendar={activeCalendar}
-          pro={pro}
-          readOnly={worldDeleted}
-          onOpenEntity={open}
-          onOpenEvent={openEventById}
-          onOpenWorldTrash={() => go('trash')}
-          run={run}
-        />}
-        {page === 'novels' && <NovelsView
-          projectId={project.id}
-          root={root}
-          branches={branches}
-          activeBranchId={activeBranch.id}
-          overview={p}
-          calendar={activeCalendar}
-          timeSelection={timeSelection}
-          onTimeSelection={chooseHistoryTime}
-          v05Capabilities={v05Capabilities}
-          attachmentsRefreshToken={attachmentsVersion}
-          pro={pro}
-          readOnly={worldDeleted}
-          initialNovelId={v03Focus.novelId}
-          initialSceneId={v03Focus.sceneId}
-          onOpenEntity={open}
-          onOpenEvent={openEventById}
-          onOpenWorldTrash={() => go('trash')}
-          onActiveNovelChange={id => {
-            setV03Focus(prev => ({ ...prev, novelId: id }))
-            if (pageRef.current === 'novels') onRouteChange({ section: 'novels', id }, true)
-          }}
-          onDirtyChange={setNovelDirty}
-          run={run}
-        />}
-        {page === 'story-threads' && <StoryThreadsView
-          root={root}
-          branches={branches}
-          allBranches={allBranches}
-          activeBranchId={activeBranch.id}
-          overview={p}
-          calendar={activeCalendar}
-          pro={pro}
-          readOnly={worldDeleted}
-          initialThreadId={v03Focus.threadId}
-          onOpenEntity={open}
-          onOpenEvent={openEventById}
-          onOpenNovelScene={openNovelScene}
-          onOpenWorldTrash={() => go('trash')}
-          onActiveThreadChange={id => {
-            setV03Focus(prev => ({ ...prev, threadId: id }))
-            if (pageRef.current === 'story-threads') onRouteChange({ section: 'story-threads', id }, true)
-          }}
-          run={run}
-        />}
-        {page === 'simulation' && <SimulationView
-          root={root}
-          capabilities={v04Capabilities}
-          capabilitiesReady={v04Ready}
-          publicMode={publicMode}
-          branches={branches}
-          allBranches={allBranches}
-          activeBranchId={activeBranch.id}
-          overview={p}
-          calendar={activeCalendar}
-          pro={pro}
-          readOnly={worldDeleted}
-          initialExperimentId={v03Focus.experimentId}
-          onOpenEntity={open}
-          onOpenEvent={openEventById}
-          onActiveExperimentChange={id => {
-            setV03Focus(prev => ({ ...prev, experimentId: id }))
-            if (pageRef.current === 'simulation') onRouteChange({ section: 'simulation', id }, true)
-          }}
-          onDirtyChange={setSimDirty}
-          onWorldMutated={() => setEventsVersion(v => v + 1)}
-          run={run}
-        />}
-        {page === 'attachments' && <AttachmentsLibraryView
-          projectId={project.id}
-          root={root}
-          overview={p}
-          capabilities={v05Capabilities}
-          capabilitiesReady={v05Ready}
-          publicMode={publicMode}
-          readOnly={worldDeleted}
-          pro={pro}
-          onOpenWorld={() => go('about')}
-          onOpenEntity={open}
-          onOpenDocument={docId => {
-            go('documents', false, false, () => { docsNav.current?.open(docId) })
-          }}
-          onOpenEvent={evId => openEventById(evId)}
-          onOpenNovel={novelId => {
-            setV03Focus(prev => ({ ...prev, novelId, sceneId: undefined }))
-            go('novels')
-          }}
-          onChanged={() => setAttachmentsVersion(v => v + 1)}
-        />}
-        {page === 'trash' && <WorldTrashView
-          root={root}
-          pro={pro}
-          readOnly={worldDeleted}
+        {page === 'calendar' && <LazyViewSlot
+          label="时间与历法"
+          initialComponent={LazyCalendarPanel}
+          retryLoader={loadCalendarPanel}
+          exportName="CalendarPanel"
+          resetKey={'cal:' + project.id}
+          hasUnsaved={unsaved > 0}
           restoredElsewhere={restoredElsewhere}
-          onMutated={handleWorldTrashMutated}
+          onBack={() => go('about')}
+          componentProps={{
+            root,
+            pro,
+            readOnly: worldDeleted,
+            calendars,
+            activeCalendarId: activeCalendar.id,
+            onSelectCalendar: selectCalendar,
+            onRefreshOverview: refreshOverview,
+            onOpenEvent: openEventById,
+            onDirtyChange: setCalendarDirty,
+            run,
+          }}
+        />}
+        {page === 'maps' && <LazyViewSlot
+          key={'map:' + activeBranch.id}
+          label="历史地图"
+          initialComponent={LazyMapsView}
+          retryLoader={loadMapsView}
+          exportName="MapsView"
+          resetKey={'map:' + activeBranch.id}
+          hasUnsaved={unsaved > 0}
+          restoredElsewhere={restoredElsewhere}
+          onBack={() => go('about')}
+          componentProps={{
+            root,
+            branchId: activeBranch.id,
+            branchName: activeBranch.name,
+            overview: p,
+            calendar: activeCalendar,
+            pro,
+            readOnly: worldDeleted,
+            initialMapId: v03Focus.mapId,
+            onOpenEntity: open,
+            onOpenWorldTrash: () => go('trash'),
+            onActiveMapChange: id => {
+              setV03Focus(prev => ({ ...prev, mapId: id }))
+              if (pageRef.current === 'maps') onRouteChange({ section: 'maps', id }, true)
+            },
+            run,
+          }}
+        />}
+        {page === 'worldlines' && <LazyViewSlot
+          label="世界线与快照"
+          initialComponent={LazyWorldlinesView}
+          retryLoader={loadWorldlinesView}
+          exportName="WorldlinesView"
+          resetKey={'wl:' + project.id}
+          hasUnsaved={unsaved > 0}
+          restoredElsewhere={restoredElsewhere}
+          onBack={() => go('about')}
+          componentProps={{
+            root,
+            overview: p,
+            calendar: activeCalendar,
+            pro,
+            readOnly: worldDeleted,
+            branches,
+            activeBranchId: activeBranch.id,
+            onSelectBranch: selectBranch,
+            onBranchesChanged: refreshBranches,
+            onOpenEntity: open,
+            run,
+          }}
+        />}
+        {page === 'knowledge' && <LazyViewSlot
+          key={'kn:' + activeBranch.id}
+          label="角色认知"
+          initialComponent={LazyKnowledgeView}
+          retryLoader={loadKnowledgeView}
+          exportName="KnowledgeView"
+          resetKey={'kn:' + activeBranch.id}
+          hasUnsaved={unsaved > 0}
+          restoredElsewhere={restoredElsewhere}
+          onBack={() => go('about')}
+          componentProps={{
+            root,
+            branchId: activeBranch.id,
+            branchName: activeBranch.name,
+            overview: p,
+            calendar: activeCalendar,
+            pro,
+            readOnly: worldDeleted,
+            onOpenEntity: open,
+            onOpenEvent: openEventById,
+            onOpenWorldTrash: () => go('trash'),
+            run,
+          }}
+        />}
+        {page === 'novels' && <LazyViewSlot
+          label="小说工坊"
+          initialComponent={LazyNovelsView}
+          retryLoader={loadNovelsView}
+          exportName="NovelsView"
+          resetKey={'novels:' + project.id}
+          hasUnsaved={unsaved > 0}
+          restoredElsewhere={restoredElsewhere}
+          onBack={() => go('about')}
+          componentProps={{
+            projectId: project.id,
+            root,
+            branches,
+            activeBranchId: activeBranch.id,
+            overview: p,
+            calendar: activeCalendar,
+            timeSelection,
+            onTimeSelection: chooseHistoryTime,
+            v05Capabilities,
+            attachmentsRefreshToken: attachmentsVersion,
+            pro,
+            readOnly: worldDeleted,
+            initialNovelId: v03Focus.novelId,
+            initialSceneId: v03Focus.sceneId,
+            onOpenEntity: open,
+            onOpenEvent: openEventById,
+            onOpenWorldTrash: () => go('trash'),
+            onActiveNovelChange: id => {
+              setV03Focus(prev => ({ ...prev, novelId: id }))
+              if (pageRef.current === 'novels') onRouteChange({ section: 'novels', id }, true)
+            },
+            onDirtyChange: setNovelDirty,
+            run,
+          }}
+        />}
+        {page === 'story-threads' && <LazyViewSlot
+          label="创作线"
+          initialComponent={LazyStoryThreadsView}
+          retryLoader={loadStoryThreadsView}
+          exportName="StoryThreadsView"
+          resetKey={'threads:' + project.id}
+          hasUnsaved={unsaved > 0}
+          restoredElsewhere={restoredElsewhere}
+          onBack={() => go('about')}
+          componentProps={{
+            root,
+            branches,
+            allBranches,
+            activeBranchId: activeBranch.id,
+            overview: p,
+            calendar: activeCalendar,
+            pro,
+            readOnly: worldDeleted,
+            initialThreadId: v03Focus.threadId,
+            onOpenEntity: open,
+            onOpenEvent: openEventById,
+            onOpenNovelScene: openNovelScene,
+            onOpenWorldTrash: () => go('trash'),
+            onActiveThreadChange: id => {
+              setV03Focus(prev => ({ ...prev, threadId: id }))
+              if (pageRef.current === 'story-threads') onRouteChange({ section: 'story-threads', id }, true)
+            },
+            run,
+          }}
+        />}
+        {page === 'simulation' && <LazyViewSlot
+          label="推演沙盒"
+          initialComponent={LazySimulationView}
+          retryLoader={loadSimulationView}
+          exportName="SimulationView"
+          resetKey={'sim:' + project.id}
+          hasUnsaved={unsaved > 0}
+          restoredElsewhere={restoredElsewhere}
+          onBack={() => go('about')}
+          componentProps={{
+            root,
+            capabilities: v04Capabilities,
+            capabilitiesReady: v04Ready,
+            publicMode,
+            restoredElsewhere,
+            branches,
+            allBranches,
+            activeBranchId: activeBranch.id,
+            overview: p,
+            calendar: activeCalendar,
+            pro,
+            readOnly: worldDeleted,
+            initialExperimentId: v03Focus.experimentId,
+            onOpenEntity: open,
+            onOpenEvent: openEventById,
+            onActiveExperimentChange: id => {
+              setV03Focus(prev => ({ ...prev, experimentId: id }))
+              if (pageRef.current === 'simulation') onRouteChange({ section: 'simulation', id }, true)
+            },
+            onDirtyChange: setSimDirty,
+            onWorldMutated: () => setEventsVersion(v => v + 1),
+            run,
+          }}
+        />}
+        {page === 'attachments' && <LazyViewSlot
+          label="附件与媒体库"
+          initialComponent={LazyAttachmentsLibraryView}
+          retryLoader={loadAttachmentsLibraryView}
+          exportName="AttachmentsLibraryView"
+          resetKey={'att:' + project.id}
+          hasUnsaved={unsaved > 0}
+          restoredElsewhere={restoredElsewhere}
+          onBack={() => go('about')}
+          componentProps={{
+            projectId: project.id,
+            root,
+            overview: p,
+            capabilities: v05Capabilities,
+            capabilitiesReady: v05Ready,
+            publicMode,
+            readOnly: worldDeleted,
+            pro,
+            onOpenWorld: () => go('about'),
+            onOpenEntity: open,
+            onOpenDocument: docId => {
+              go('documents', false, false, () => { queueDocOpen(docId) })
+            },
+            onOpenEvent: evId => openEventById(evId),
+            onOpenNovel: novelId => {
+              setV03Focus(prev => ({ ...prev, novelId, sceneId: undefined }))
+              go('novels')
+            },
+            onChanged: () => setAttachmentsVersion(v => v + 1),
+          }}
+        />}
+        {page === 'trash' && <LazyViewSlot
+          label="世界回收站"
+          initialComponent={LazyWorldTrashView}
+          retryLoader={loadWorldTrashView}
+          exportName="WorldTrashView"
+          resetKey={'trash:' + project.id}
+          hasUnsaved={unsaved > 0}
+          restoredElsewhere={restoredElsewhere}
+          onBack={() => go('about')}
+          componentProps={{
+            root,
+            pro,
+            readOnly: worldDeleted,
+            restoredElsewhere,
+            onMutated: handleWorldTrashMutated,
+          }}
         />}
         {page === 'about' && <>
-          {v05Capabilities && <SlotImageControl
-            projectId={project.id}
-            root={root}
-            ownerType="world"
-            role="cover"
+          {v05Capabilities && <LazyViewSlot
             label="世界观封面"
-            monogram={project.name}
-            capabilities={v05Capabilities}
-            readOnly={worldDeleted}
-            pro={pro}
-            variant="world-cover"
-            refreshToken={attachmentsVersion}
-            onChanged={() => setAttachmentsVersion(v => v + 1)}
+            initialComponent={LazySlotImageControl}
+            retryLoader={loadSlotImageControl}
+            exportName="SlotImageControl"
+            resetKey={'cover:' + project.id}
+            hasUnsaved={unsaved > 0}
+            restoredElsewhere={restoredElsewhere}
+            silentFallback
+            componentProps={{
+              projectId: project.id,
+              root,
+              ownerType: 'world',
+              role: 'cover',
+              label: '世界观封面',
+              monogram: project.name,
+              capabilities: v05Capabilities,
+              readOnly: worldDeleted,
+              pro,
+              variant: 'world-cover',
+              refreshToken: attachmentsVersion,
+              onChanged: () => setAttachmentsVersion(v => v + 1),
+            }}
           />}
           <div className="world-pulse" aria-label="世界统计">
             <span className="pulse-pill">资料 <strong>{activeEntityCount}</strong></span>
@@ -1108,16 +1383,26 @@ export function Workspace({
               })}>放弃修改</button>}
             </div>}
           </details>
-          {v05Capabilities && <OwnerAttachments
-            projectId={project.id}
-            root={root}
-            ownerType="world"
-            title="世界观附件"
-            capabilities={v05Capabilities}
-            readOnly={worldDeleted}
-            pro={pro}
-            refreshToken={attachmentsVersion}
-            onChanged={() => setAttachmentsVersion(v => v + 1)}
+          {v05Capabilities && <LazyViewSlot
+            label="世界观附件"
+            initialComponent={LazyOwnerAttachments}
+            retryLoader={loadOwnerAttachments}
+            exportName="OwnerAttachments"
+            resetKey={'world-att:' + project.id}
+            hasUnsaved={unsaved > 0}
+            restoredElsewhere={restoredElsewhere}
+            silentFallback
+            componentProps={{
+              projectId: project.id,
+              root,
+              ownerType: 'world',
+              title: '世界观附件',
+              capabilities: v05Capabilities,
+              readOnly: worldDeleted,
+              pro,
+              refreshToken: attachmentsVersion,
+              onChanged: () => setAttachmentsVersion(v => v + 1),
+            }}
           />}
         </>}
         {page === 'schema' && !pro && <p>类别设置已保留。切换到专业模式继续编辑，或选择「新建资料」。</p>}
@@ -1155,7 +1440,23 @@ export function Workspace({
             </form>
           </>}
           <hr />
-          <DefinitionsManager root={root} overview={p} readOnly={worldDeleted} run={run} onRefreshOverview={refreshOverview} />
+          <LazyViewSlot
+            label="定义管理"
+            initialComponent={LazyDefinitionsManager}
+            retryLoader={loadDefinitionsManager}
+            exportName="DefinitionsManager"
+            resetKey={'defs:' + project.id}
+            hasUnsaved={unsaved > 0}
+            restoredElsewhere={restoredElsewhere}
+            onBack={() => go('about')}
+            componentProps={{
+              root,
+              overview: p,
+              readOnly: worldDeleted,
+              run,
+              onRefreshOverview: refreshOverview,
+            }}
+          />
           {schemaDirty && !worldDeleted && <button type="button" onClick={() => setConfirmReq({
             title: '清空未提交的定义？',
             message: '尚未提交的类型、组件或字段输入将会清空。',
@@ -1168,20 +1469,30 @@ export function Workspace({
         {d && <form className="entity-edit" onSubmit={e => { e.preventDefault(); save() }}>
           {d.base.id && <h2 id="entity-edit" tabIndex={-1}>{pro ? <>实体资料 <Help title="实体">每个角色、国家或城市都可以单独保存为一份资料，这就是一个实体。</Help></> : '基本资料'}</h2>}
           {d.base.archivedAt && <p className="warning">资料已移入回收站。恢复后可以继续编辑。</p>}
-          {d.base.id && v05Capabilities && <SlotImageControl
-            projectId={project.id}
-            root={root}
-            ownerType="entity"
-            ownerId={d.base.id}
-            role="avatar"
+          {d.base.id && v05Capabilities && <LazyViewSlot
             label="资料头像"
-            monogram={d.label || d.base.label}
-            capabilities={v05Capabilities}
-            readOnly={worldDeleted || !!d.base.archivedAt}
-            pro={pro}
-            variant="entity-avatar"
-            refreshToken={attachmentsVersion}
-            onChanged={() => setAttachmentsVersion(v => v + 1)}
+            initialComponent={LazySlotImageControl}
+            retryLoader={loadSlotImageControl}
+            exportName="SlotImageControl"
+            resetKey={'avatar:' + d.base.id}
+            hasUnsaved={unsaved > 0}
+            restoredElsewhere={restoredElsewhere}
+            silentFallback
+            componentProps={{
+              projectId: project.id,
+              root,
+              ownerType: 'entity',
+              ownerId: d.base.id,
+              role: 'avatar',
+              label: '资料头像',
+              monogram: d.label || d.base.label,
+              capabilities: v05Capabilities,
+              readOnly: worldDeleted || !!d.base.archivedAt,
+              pro,
+              variant: 'entity-avatar',
+              refreshToken: attachmentsVersion,
+              onChanged: () => setAttachmentsVersion(v => v + 1),
+            }}
           />}
           <fieldset disabled={!!d.base.archivedAt || worldDeleted}>
             <EntityForm p={p} d={d} pro={pro} openTime={id => timeNav.current?.openField(id)}
@@ -1210,33 +1521,64 @@ export function Workspace({
             {!d.base.id && <button type="button" className="actions-end" onClick={() => go('about')}>返回类别选择</button>}
           </div>
         </form>}
-        {d?.base.id && <TimeView pro={pro} key={d.base.id + ':' + activeBranch.id} overview={p} branchId={activeBranch.id} calendar={activeCalendar} calendars={calendars}
-          onSelectCalendar={selectCalendar} onOpenCalendarPanel={() => go('calendar')}
-          entity={d.base} selection={timeSelection}
-          historySlot={historySlot} navigation={timeNav} onOverviewRefresh={refreshOverview}
-          setSelection={next => {
-            setTimeSelection(next)
-            remember(timeKey, String(next.tick))
-            remember(precKey, String(next.precision))
+        {d?.base.id && <LazyViewSlot
+          key={d.base.id + ':' + activeBranch.id}
+          label="时间与动态事实"
+          initialComponent={LazyTimeView}
+          retryLoader={loadTimeView}
+          exportName="TimeView"
+          resetKey={d.base.id + ':' + activeBranch.id}
+          hasUnsaved={unsaved > 0}
+          restoredElsewhere={restoredElsewhere}
+          componentProps={{
+            pro,
+            overview: p,
+            branchId: activeBranch.id,
+            calendar: activeCalendar,
+            calendars,
+            onSelectCalendar: selectCalendar,
+            onOpenCalendarPanel: () => go('calendar'),
+            entity: d.base,
+            selection: timeSelection,
+            historySlot,
+            navigation: timeNav,
+            onOverviewRefresh: refreshOverview,
+            setSelection: next => {
+              setTimeSelection(next)
+              remember(timeKey, String(next.tick))
+              remember(precKey, String(next.precision))
+            },
+            ...(timeDrafts[page] ? { draft: timeDrafts[page] } : {}),
+            setDraft: next => setTimeDrafts(previous => {
+              const updated = { ...previous }
+              if (next) updated[page] = next
+              else delete updated[page]
+              return updated
+            }),
+            openEntity: id => open(id),
+            run,
           }}
-          {...(timeDrafts[page] ? { draft: timeDrafts[page] } : {})}
-          setDraft={next => setTimeDrafts(previous => {
-            const updated = { ...previous }
-            if (next) updated[page] = next
-            else delete updated[page]
-            return updated
-          })} openEntity={id => open(id)} run={run} />}
-        {d?.base.id && v05Capabilities && <OwnerAttachments
-          projectId={project.id}
-          root={root}
-          ownerType="entity"
-          ownerId={d.base.id}
-          title="资料附件"
-          capabilities={v05Capabilities}
-          readOnly={worldDeleted || !!d.base.archivedAt}
-          pro={pro}
-          refreshToken={attachmentsVersion}
-          onChanged={() => setAttachmentsVersion(v => v + 1)}
+        />}
+        {d?.base.id && v05Capabilities && <LazyViewSlot
+          label="资料附件"
+          initialComponent={LazyOwnerAttachments}
+          retryLoader={loadOwnerAttachments}
+          resetKey={'ent-att:' + d.base.id}
+          hasUnsaved={unsaved > 0}
+          restoredElsewhere={restoredElsewhere}
+          silentFallback
+          componentProps={{
+            projectId: project.id,
+            root,
+            ownerType: 'entity',
+            ownerId: d.base.id,
+            title: '资料附件',
+            capabilities: v05Capabilities,
+            readOnly: worldDeleted || !!d.base.archivedAt,
+            pro,
+            refreshToken: attachmentsVersion,
+            onChanged: () => setAttachmentsVersion(v => v + 1),
+          }}
         />}
         {d?.base.id && <RelatedEvents root={activeBranchRoot} entityId={d.base.id} calendar={activeCalendar} pro={pro}
           refreshKey={eventsVersion} onOpenEvent={openEventById} onGoEvents={() => go('events')} />}
@@ -1279,15 +1621,35 @@ export function Workspace({
         <button type="button" onClick={() => { dialog.current?.close(); setCalendarDirty(false); setNovelDirty(false); setSimDirty(false); leaveAction.current() }}>放弃并离开</button>
       </div>
     </dialog>
-    <CommandPalette open={cmdOpen} onClose={() => setCmdOpen(false)} items={commandItems} />
+    {cmdOpen && <LazyViewSlot
+      label="快速指令台"
+      initialComponent={LazyCommandPalette}
+      retryLoader={loadCommandPalette}
+      exportName="CommandPalette"
+      resetKey="cmd"
+      backLabel="关闭指令台"
+      onBack={() => setCmdOpen(false)}
+      silentFallback
+      componentProps={{ open: cmdOpen, onClose: () => setCmdOpen(false), items: commandItems }}
+    />}
     <ConfirmDialog request={confirmReq} onClose={() => setConfirmReq(undefined)} />
-    <SingleTrashPurgeDialog
-      root={root}
-      target={entityPurgeTarget}
-      pro={pro}
-      onClose={() => setEntityPurgeTarget(undefined)}
-      onOpenWorldTrash={() => go('trash')}
-      onPurged={(_res, purgedIds) => handleWorldTrashMutated(purgedIds)}
-    />
+    {entityPurgeTarget && <LazyViewSlot
+      label="彻底删除确认"
+      initialComponent={LazySingleTrashPurgeDialog}
+      retryLoader={loadSingleTrashPurgeDialog}
+      exportName="SingleTrashPurgeDialog"
+      resetKey={entityPurgeTarget.id}
+      backLabel="取消删除"
+      onBack={() => setEntityPurgeTarget(undefined)}
+      silentFallback
+      componentProps={{
+        root,
+        target: entityPurgeTarget,
+        pro,
+        onClose: () => setEntityPurgeTarget(undefined),
+        onOpenWorldTrash: () => go('trash'),
+        onPurged: (_res, purgedIds) => handleWorldTrashMutated(purgedIds),
+      }}
+    />}
   </div>
 }

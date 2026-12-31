@@ -14,8 +14,8 @@ import type {
 } from './types'
 import { OwnerAttachments, SlotImageControl } from '../v05/attachments'
 import type { V05Capabilities } from '../v05/types'
-import { SingleTrashPurgeDialog } from '../v11/trash-panel'
-import type { SinglePurgeTarget } from '../v11/trash-panel'
+import { SingleTrashPurgeDialog } from '../v11/purge-dialog'
+import type { SinglePurgeTarget } from '../v11/purge-dialog'
 import './v03.css'
 import '../v11/v11.css'
 

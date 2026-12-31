@@ -4,7 +4,7 @@ import { useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react
 import type { Ref } from 'react'
 import { slotBounds } from '../../shared/calendar'
 import { eventLimits } from '../../shared/events'
-import type { EventDetail, EventInput, EventSummary } from '../../shared/events'
+import type { EventDetail, EventSummary } from '../../shared/events'
 import { EventHistoryPanel } from '../history/event'
 import type { EntitySummary, ProjectOverview, WorldCalendar } from '../../shared/projects'
 import { canonStatuses } from '../../shared/time'
@@ -12,86 +12,16 @@ import { formatErrorMessage, request, RequestError } from '../api'
 import type { Run } from '../main'
 import { OwnerAttachments } from '../v05/attachments'
 import type { V05Capabilities } from '../v05/types'
-import { CalendarDateInput, defaultPrecision, formatEventTime } from '../time/date-input'
+import { CalendarDateInput, formatEventTime } from '../time/date-input'
 import { statusLabels } from '../time/editor'
-import { SingleTrashPurgeDialog } from '../v11/trash-panel'
-import type { SinglePurgeTarget } from '../v11/trash-panel'
+import { SingleTrashPurgeDialog } from '../v11/purge-dialog'
+import type { SinglePurgeTarget } from '../v11/purge-dialog'
+import { eventDirty, makeBlankEventForm as makeBlankForm, savedEventDraft as savedDraft } from './draft'
+import type { EventDraft, EventFormState as Form, EventsNavigation } from './draft'
 import '../v11/v11.css'
 
-type BaseFields = Omit<EventInput, 'startTick' | 'endTick' | 'startPrecision' | 'endPrecision'>
-type Form = BaseFields & {
-  startTick: number | null
-  startPrecision: number
-  startError?: string
-  endTick: number | null
-  endPrecision: number
-  endError?: string
-  interval: boolean
-}
-
-export interface EventDraft {
-  id: string
-  base?: EventDetail
-  form: Form
-  stale?: boolean
-}
-
-export interface EventsNavigation {
-  open: (id: string, force?: boolean) => void
-}
-
-function makeBlankForm(calendar: WorldCalendar): Form {
-  const p = defaultPrecision(calendar)
-  return {
-    title: '', description: '', locationId: null, source: '', canonStatus: 'draft',
-    participantIds: [], startTick: 0, startPrecision: p, endTick: null, endPrecision: p, interval: false,
-  }
-}
-
-function savedDraft(base: EventDetail): EventDraft {
-  const {
-    id, version: _version, archivedAt: _archivedAt,
-    startTick, endTick, startPrecision, endPrecision, ...fields
-  } = base
-  const sp = startPrecision ?? 0
-  const ep = endTick === null ? sp : (endPrecision ?? sp)
-  return {
-    id, base,
-    form: {
-      ...fields,
-      startTick,
-      startPrecision: sp,
-      endTick,
-      endPrecision: ep,
-      interval: endTick !== null,
-    },
-  }
-}
-
-export function eventDirty(draft?: EventDraft, calendar?: WorldCalendar) {
-  if (!draft) return false
-  const compareKeys: (keyof Form)[] = [
-    'title', 'description', 'locationId', 'source', 'canonStatus', 'participantIds',
-    'startTick', 'startPrecision', 'endTick', 'endPrecision', 'interval',
-  ]
-  if (draft.base) {
-    const base = savedDraft(draft.base).form
-    return compareKeys.some(field => JSON.stringify(draft.form[field]) !== JSON.stringify(base[field]))
-  }
-  const maxP = calendar ? Math.max(0, calendar.levels.length - 1) : 5
-  const defP = calendar ? defaultPrecision(calendar) : draft.form.startPrecision
-  const blank: Form = {
-    title: '', description: '', locationId: null, source: '', canonStatus: 'draft',
-    participantIds: [], startTick: 0, startPrecision: defP,
-    endTick: null, endPrecision: defP, interval: false,
-  }
-  return compareKeys.some(field => {
-    if (field === 'startPrecision' || field === 'endPrecision') {
-      return Math.min(draft.form[field], maxP) !== Math.min(blank[field], maxP)
-    }
-    return JSON.stringify(draft.form[field]) !== JSON.stringify(blank[field])
-  })
-}
+export { eventDirty }
+export type { EventDraft, EventsNavigation }
 
 interface Props {
   active: boolean
@@ -115,6 +45,8 @@ interface Props {
   onOpenWorldTrash?: () => void
   run: Run
   navigation?: Ref<EventsNavigation>
+  pendingOpen?: { id: string; force?: boolean; nonce: number }
+  onPendingOpenHandled?: () => void
   onActiveEventChange?: (id?: string) => void
   onSaved?: () => void
   onOverviewRefresh?: () => Promise<void>
@@ -122,7 +54,7 @@ interface Props {
 
 export function EventsView({
   active, pro, readOnly, projectId, root, branchRoot, v05Capabilities, attachmentsRefreshToken, calendar, calendars, onSelectCalendar, onOpenCalendarPanel, onOpenTimeline, overview,
-  entities, draft, setDraft, openEntity, onOpenWorldTrash, run, navigation, onActiveEventChange, onSaved, onOverviewRefresh,
+  entities, draft, setDraft, openEntity, onOpenWorldTrash, run, navigation, pendingOpen, onPendingOpenHandled, onActiveEventChange, onSaved, onOverviewRefresh,
 }: Props) {
   const scopedRoot = branchRoot ?? root
   const url = scopedRoot + '/events'
@@ -187,6 +119,14 @@ export function EventsView({
   useImperativeHandle(navigation, () => ({
     open: (id: string, force = false) => open(id, force),
   }))
+
+  const lastHandledNonce = useRef(0)
+  useEffect(() => {
+    if (!pendingOpen || pendingOpen.nonce === lastHandledNonce.current) return
+    lastHandledNonce.current = pendingOpen.nonce
+    open(pendingOpen.id, !!pendingOpen.force)
+    onPendingOpenHandled?.()
+  }, [pendingOpen?.nonce])
 
   function update(patch: Partial<Form>) {
     if (draft && !eventReadOnly) setDraft({ ...draft, form: { ...draft.form, ...patch } })

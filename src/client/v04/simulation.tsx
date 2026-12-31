@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type { RevisionInfo } from '../../shared/history'
 import type { ProjectOverview, WorldCalendar } from '../../shared/projects'
 import { simulationLimits } from '../../shared/simulation'
-import type { ExecutionConfig, Program, SimulationScalar, Trace } from '../../shared/simulation'
+import type { ExecutionConfig, Program, SimulationScalar } from '../../shared/simulation'
 import { request, RequestError } from '../api'
 import { ConfirmDialog, distinguish } from '../guide'
 import type { ConfirmRequest } from '../guide'
@@ -12,6 +12,8 @@ import { RemoteStatus, timeText, useRemote } from '../history/common'
 import { fieldLabel } from '../v03/types'
 import type { WorldlineBranch } from '../v03/types'
 import { ProgramBuilder, ProgramSummary, RuleSetsManager } from './formula-editor'
+import { validateAndBuildPlayback } from './playback'
+import { PlaybackTrajectoryChart, SimulationPlaybackPanel } from './playback-panel'
 import {
   blockerLabels, engineModeLabels, formatScalar, mergePagedItems, runStateLabels,
 } from './types'
@@ -20,6 +22,7 @@ import type {
   PageResult, ReproduceResult, RuleSetDetail, RuleSetSummary, RuleVersionSummary, RunDeleteResult, RunDetail, RunOverview, V04Capabilities,
 } from './types'
 import { extractErrorCounts, formatErrorWithCounts } from '../v11/types'
+import '../v03/v03.css'
 import './v04.css'
 import '../v11/v11.css'
 
@@ -71,99 +74,44 @@ function calendarUnitTicks(calendar: WorldCalendar): { label: string; ticks: num
   return units.slice(-3).reverse()
 }
 
-function NumericTrajectoryChart({
-  trace, calendar, bindings,
+function RunOverviewChart({
+  experiment, run, calendar,
 }: {
-  trace: Trace
+  experiment: ExperimentDetail
+  run: RunDetail
   calendar: WorldCalendar
-  bindings: ExperimentDetail['bindings']
 }) {
-  const numericInitial = trace.initial.filter((item): item is { key: string; value: number } => typeof item.value === 'number')
-  if (!numericInitial.length || !trace.timeline.length) return null
+  const buildResult = useMemo(() => validateAndBuildPlayback(experiment, run), [experiment, run])
+  const model = buildResult.ok ? buildResult.model : undefined
+  const [selectedKeys, setSelectedKeys] = useState<string[]>(() => model?.defaultChartKeys ?? [])
 
-  const series = numericInitial.slice(0, 5).map(init => {
-    const points: { step: number; tick: number; value: number }[] = [{ step: 0, tick: 0, value: init.value }]
-    let current = init.value
-    for (const row of trace.timeline) {
-      const changed = row.changes.find(c => c.key === init.key)
-      if (changed && typeof changed.after === 'number') current = changed.after
-      points.push({ step: row.step, tick: row.tick, value: current })
-    }
-    const unit = bindings.find(b => b.key === init.key)?.unit ?? ''
-    return { key: init.key, unit, points }
-  })
+  useEffect(() => {
+    setSelectedKeys(model?.defaultChartKeys ?? [])
+  }, [experiment.id, run.id, model?.runId])
 
-  const allValues = series.flatMap(s => s.points.map(p => p.value))
-  let minVal = Math.min(...allValues)
-  let maxVal = Math.max(...allValues)
-  if (minVal === maxVal) { minVal -= 1; maxVal += 1 }
-  const maxStep = Math.max(1, ...series.flatMap(s => s.points.map(p => p.step)))
-
-  const W = 560
-  const H = 164
-  const padL = 48
-  const padR = 16
-  const padT = 14
-  const padB = 26
-  const plotW = W - padL - padR
-  const plotH = H - padT - padB
-
-  const xOf = (step: number) => padL + (step / maxStep) * plotW
-  const yOf = (val: number) => padT + plotH - ((val - minVal) / (maxVal - minVal)) * plotH
-  const colors = ['var(--accent)', 'var(--gold)', 'var(--danger-ink)', 'var(--accent-ink)', 'var(--muted)']
-
-  return <div className="sim-chart-box" aria-label="数值推演走势图">
-    <div className="wrap between">
-      <b>数值演化走势</b>
-      <small>步数 0 → {trace.executionSteps}（终点 {timeText(calendar, trace.endTick, calendar.levels.length - 1)}）</small>
-    </div>
-    <svg className="sim-chart-svg" viewBox={`0 0 ${W} ${H}`} role="img" aria-label="推演数值折线图">
-      {[0, 0.5, 1].map(ratio => {
-        const y = padT + plotH * ratio
-        const labelVal = maxVal - (maxVal - minVal) * ratio
-        return <g key={ratio}>
-          <line className="sim-chart-grid" x1={padL} y1={y} x2={W - padR} y2={y} />
-          <text className="sim-chart-axis" x={padL - 6} y={y + 4} textAnchor="end">
-            {Number.isInteger(labelVal) ? labelVal : labelVal.toFixed(1)}
-          </text>
-        </g>
-      })}
-      <text className="sim-chart-axis" x={padL} y={H - 6} textAnchor="start">起点</text>
-      <text className="sim-chart-axis" x={W - padR} y={H - 6} textAnchor="end">第 {maxStep} 步</text>
-      {series.map((s, idx) => {
-        const color = colors[idx % colors.length]!
-        const d = s.points.map((p, i) => `${i === 0 ? 'M' : 'L'}${xOf(p.step).toFixed(1)},${yOf(p.value).toFixed(1)}`).join(' ')
-        return <g key={s.key}>
-          <path d={d} fill="none" stroke={color} strokeWidth={2.2} strokeLinejoin="round" strokeLinecap="round" />
-          {s.points.map(p => (
-            <circle key={p.step} cx={xOf(p.step)} cy={yOf(p.value)} r={3.2} fill={color}>
-              <title>{`${s.key} 第 ${p.step} 步：${formatScalar(p.value, s.unit)}`}</title>
-            </circle>
-          ))}
-        </g>
-      })}
-    </svg>
-    <div className="sim-chart-legend">
-      {series.map((s, idx) => {
-        const first = s.points[0]!.value
-        const last = s.points[s.points.length - 1]!.value
-        return <span key={s.key}>
-          <i className="sim-legend-dot" style={{ background: colors[idx % colors.length] }} />
-          {s.key}: {formatScalar(first, s.unit)} → <b>{formatScalar(last, s.unit)}</b>
-        </span>
-      })}
-    </div>
-  </div>
+  if (!model) return null
+  return <PlaybackTrajectoryChart
+    model={model}
+    calendar={calendar}
+    selectedKeys={selectedKeys}
+    onToggleKey={key => setSelectedKeys(prev => prev.includes(key) ? prev.filter(k => k !== key) : [...prev, key])}
+    onSelectPreset={mode => setSelectedKeys(
+      mode === 'all'
+        ? model.numericKeys
+        : (model.changingNumericKeys.length ? model.changingNumericKeys : model.defaultChartKeys),
+    )}
+  />
 }
 
 export function SimulationView({
-  root, capabilities, capabilitiesReady = true, branches, allBranches, activeBranchId, overview, calendar, pro, readOnly,
+  root, capabilities, capabilitiesReady = true, restoredElsewhere = false, branches, allBranches, activeBranchId, overview, calendar, pro, readOnly,
   initialExperimentId, onOpenEntity, onOpenEvent, onActiveExperimentChange, onDirtyChange, onWorldMutated, run,
 }: {
   root: string
   capabilities?: V04Capabilities
   capabilitiesReady?: boolean
   publicMode?: boolean
+  restoredElsewhere?: boolean
   branches: WorldlineBranch[]
   allBranches?: WorldlineBranch[]
   activeBranchId: string
@@ -195,6 +143,7 @@ export function SimulationView({
   return <SimulationWorkbench
     root={root}
     capabilities={capabilities}
+    restoredElsewhere={restoredElsewhere}
     branches={branches}
     allBranches={allBranches}
     activeBranchId={activeBranchId}
@@ -213,11 +162,12 @@ export function SimulationView({
 }
 
 function SimulationWorkbench({
-  root, capabilities, branches, allBranches, activeBranchId, overview, calendar, pro, readOnly,
+  root, capabilities, restoredElsewhere = false, branches, allBranches, activeBranchId, overview, calendar, pro, readOnly,
   initialExperimentId, onOpenEntity, onOpenEvent, onActiveExperimentChange, onDirtyChange, onWorldMutated, run,
 }: {
   root: string
   capabilities: V04Capabilities
+  restoredElsewhere?: boolean
   branches: WorldlineBranch[]
   allBranches?: WorldlineBranch[]
   activeBranchId: string
@@ -307,9 +257,12 @@ function SimulationWorkbench({
   const [manualEdits, setManualEdits] = useState<ManualEditDraft[]>([])
   const [manualEvents, setManualEvents] = useState<ManualEventDraft[]>([])
 
-  // Reproduce & review states
+  // Reproduce, playback & review states
   const [repro, setRepro] = useState<ReproduceResult>()
   const [reviewRefresh, setReviewRefresh] = useState(0)
+  const [playbackOpen, setPlaybackOpen] = useState(false)
+  const approvalRef = useRef<HTMLDivElement>(null)
+  const receiptRef = useRef<HTMLDivElement>(null)
 
   const formDirty = (creatingExp && (!!expTitle.trim() || !!expNote.trim() || expBindings.length > 0))
     || !!editExp
@@ -394,10 +347,13 @@ function SimulationWorkbench({
       : prev)
   }, [expDetail?.id, expDetail?.version])
 
-  // Paginated runs for active experiment (V0.4 nextOffset protocol)
-  const [runs, setRuns] = useState<RunOverview[]>([])
-  const [runsNextOffset, setRunsNextOffset] = useState<number | null>(null)
-  const [runsLoaded, setRunsLoaded] = useState(false)
+  // Paginated runs for active experiment (scoped to expId to avoid transient cross-exp 404s)
+  const [runsState, setRunsState] = useState<{
+    expId: string
+    items: RunOverview[]
+    nextOffset: number | null
+    loaded: boolean
+  }>({ expId: '', items: [], nextOffset: null, loaded: false })
   const [runsLoadingMore, setRunsLoadingMore] = useState(false)
   const [runsError, setRunsError] = useState('')
   const runsReqRef = useRef(0)
@@ -409,13 +365,21 @@ function SimulationWorkbench({
     try {
       const page = await request<PageResult<RunOverview>>(`${root}/v04/experiments/${expId}/runs?limit=50&offset=${offset}`)
       if (reqId !== runsReqRef.current) return
-      setRuns(prev => mergePagedItems(prev, page.items, append))
-      setRunsNextOffset(page.nextOffset)
-      setRunsLoaded(true)
+      setRunsState(prev => ({
+        expId,
+        items: prev.expId === expId ? mergePagedItems(prev.items, page.items, append) : page.items,
+        nextOffset: page.nextOffset,
+        loaded: true,
+      }))
     } catch (err) {
       if (reqId !== runsReqRef.current) return
       setRunsError(err instanceof Error ? err.message : '读取运行记录失败')
-      setRunsLoaded(true)
+      setRunsState(prev => ({
+        expId,
+        items: prev.expId === expId ? prev.items : [],
+        nextOffset: prev.expId === expId ? prev.nextOffset : null,
+        loaded: true,
+      }))
     } finally {
       if (reqId === runsReqRef.current) setRunsLoadingMore(false)
     }
@@ -423,14 +387,15 @@ function SimulationWorkbench({
 
   useEffect(() => {
     runsReqRef.current += 1
-    setRuns([])
-    setRunsNextOffset(null)
-    setRunsLoaded(false)
+    setRunsState({ expId: effectiveExpId, items: [], nextOffset: null, loaded: false })
     setRunsError('')
     if (!effectiveExpId) return
     void fetchRunsPage(effectiveExpId, 0, false)
   }, [root, effectiveExpId, refreshKey])
 
+  const runs = runsState.expId === effectiveExpId ? runsState.items : []
+  const runsNextOffset = runsState.expId === effectiveExpId ? runsState.nextOffset : null
+  const runsLoaded = runsState.expId === effectiveExpId ? runsState.loaded : false
   const effectiveRunId = runs.some(r => r.id === selectedRunId) ? selectedRunId : (runs[0]?.id ?? '')
 
   const runDetailRemote = useRemote<RunDetail>(
@@ -483,8 +448,9 @@ function SimulationWorkbench({
     ? savedVerId
     : (savedVerItems[0]?.id ?? '')
 
-  useEffect(() => { setRepro(undefined) }, [effectiveRunId, effectiveExpId])
+  useEffect(() => { setRepro(undefined); setPlaybackOpen(false) }, [effectiveRunId, effectiveExpId])
   useEffect(() => { setEditExp(undefined); setExpActionError('') }, [effectiveExpId])
+  useEffect(() => { if (restoredElsewhere) setPlaybackOpen(false) }, [restoredElsewhere])
 
   const activeEntities = useMemo(() => overview.entities.filter(e => !e.archivedAt), [overview.entities])
   const unitShortcuts = useMemo(() => calendarUnitTicks(calendar), [calendar])
@@ -1366,7 +1332,18 @@ function SimulationWorkbench({
                 </> : runsLoaded && <p>尚无运行记录，点击上方「启动新推演」开始第一次试算。</p>}
               </div>
 
-              {activeRun && <div className="v03-card" aria-label="运行详情与差异审批">
+              {effectiveRunId && !activeRun && (
+                <div className="v03-card" aria-label="运行详情加载状态">
+                  <RemoteStatus error={runDetailRemote.error} ready={!!activeRun} retry={runDetailRemote.refresh} />
+                </div>
+              )}
+
+              {activeRun && activeRun.id === effectiveRunId && activeRun.experimentId === expDetail.id && (() => {
+                const stateReceiptConflict =
+                  (activeRun.state === 'accepted') !== (activeRun.receipt !== null) ||
+                  (activeRun.state === 'accepted' && activeRun.acceptedRevision !== null && activeRun.receipt !== null && activeRun.acceptedRevision !== activeRun.receipt.revision) ||
+                  (activeRun.state !== 'accepted' && activeRun.acceptedRevision !== null)
+                return <div className="v03-card" aria-label="运行详情与差异审批">
                 <div className="wrap between">
                   <div className="wrap">
                     <h3 style={{ margin: 0 }}>运行详情</h3>
@@ -1378,73 +1355,113 @@ function SimulationWorkbench({
                     <span className="v03-pill">执行 {activeRun.trace.executionSteps} / {activeRun.config.steps} 步</span>
                   </div>
                   <div className="wrap">
-                    <button type="button" onClick={runReproduce}>复算校验</button>
-                    <button type="button" className="quiet" onClick={() => setReviewRefresh(n => n + 1)}>刷新差异预览</button>
-                    {!readOnly && !expDetail.archivedAt && (activeRun.state === 'pending' || activeRun.state === 'discarded') && (
+                    <button
+                      type="button"
+                      className={playbackOpen ? '' : 'primary'}
+                      aria-pressed={playbackOpen}
+                      disabled={restoredElsewhere || !!runDetailRemote.error || stateReceiptConflict}
+                      onClick={() => setPlaybackOpen(v => !v)}
+                    >
+                      {playbackOpen ? '退出回放' : '回放'}
+                    </button>
+                    <button type="button" disabled={stateReceiptConflict} onClick={runReproduce}>复算校验</button>
+                    <button type="button" className="quiet" onClick={() => { runDetailRemote.refresh(); setReviewRefresh(n => n + 1) }}>刷新差异预览</button>
+                    {!stateReceiptConflict && !readOnly && !expDetail.archivedAt && (activeRun.state === 'pending' || activeRun.state === 'discarded') && (
                       <button type="button" className="v11-danger-btn" onClick={() => confirmDeleteRun(expDetail, activeRun)}>
                         删除运行
                       </button>
                     )}
-                    {activeRun.state === 'accepted' && <span className="v03-pill">采纳记录受保护</span>}
+                    {!stateReceiptConflict && activeRun.state === 'accepted' && <span className="v03-pill">采纳记录受保护</span>}
                   </div>
                 </div>
 
-                {pro && <div className="wrap" style={{ fontSize: 12.5, color: 'var(--muted)' }}>
-                  <span>引擎 v{activeRun.engineVersion}</span>
-                  <span>终止原因：{activeRun.trace.endReason === 'condition' ? '命中停止条件' : '完成全部步数'}</span>
-                  <span className="sim-fingerprint">指纹 {activeRun.fingerprint.slice(0, 16)}…</span>
-                </div>}
-
-                {repro && <div className="wrap" role="status">
-                  <span className={'v03-pill ' + (repro.matches ? 'accent' : 'crimson')}>
-                    {repro.matches ? '确定性复算完全一致' : '复算结果与存储指纹不一致'}
-                  </span>
-                  <span className="sim-fingerprint">{repro.fingerprint.slice(0, 20)}…</span>
-                </div>}
-
-                {activeRun.program.rules.length > 0 && (
-                  <details>
-                    <summary>查看本次运行使用的规则（{activeRun.program.rules.length} 条）</summary>
-                    <div style={{ marginTop: 8 }}>
-                      <ProgramSummary program={activeRun.program} />
-                    </div>
-                  </details>
+                {stateReceiptConflict && (
+                  <div role="alert" className="warning wrap between">
+                    <span>运行状态与采纳收据存在矛盾，已停止回放、采纳与放弃操作，请重新读取运行记录核对。</span>
+                    <button type="button" className="primary" onClick={() => { runDetailRemote.refresh(); expDetailRemote.refresh(); setReviewRefresh(n => n + 1) }}>
+                      重新读取运行记录
+                    </button>
+                  </div>
                 )}
 
-                <NumericTrajectoryChart trace={activeRun.trace} calendar={calendar} bindings={expDetail.bindings} />
+                {!stateReceiptConflict && playbackOpen && (
+                  <SimulationPlaybackPanel
+                    experiment={expDetail}
+                    run={activeRun}
+                    calendar={calendar}
+                    restoredElsewhere={restoredElsewhere}
+                    onClose={() => setPlaybackOpen(false)}
+                    onReloadRun={() => { runDetailRemote.refresh(); expDetailRemote.refresh() }}
+                    onJumpToApproval={() => {
+                      setPlaybackOpen(false)
+                      requestAnimationFrame(() => approvalRef.current?.scrollIntoView({ behavior: 'auto', block: 'start' }))
+                    }}
+                    onJumpToReceipt={() => {
+                      setPlaybackOpen(false)
+                      requestAnimationFrame(() => receiptRef.current?.scrollIntoView({ behavior: 'auto', block: 'start' }))
+                    }}
+                    onOpenEntity={onOpenEntity}
+                  />
+                )}
 
-                <div>
-                  <h4>逐步推演轨迹（{activeRun.trace.timeline.length} 个变化步）</h4>
-                  {activeRun.trace.timeline.length ? (
-                    <ol className="sim-step-list">
-                      {activeRun.trace.timeline.map(step => (
-                        <li key={step.step} className="sim-step-item" data-has-events={step.events.length > 0}>
-                          <div className="wrap between">
-                            <b>第 {step.step} 步 · {timeText(calendar, step.tick, calendar.levels.length - 1)}</b>
-                            <small>刻度 {step.tick}</small>
-                          </div>
-                          {step.changes.map(ch => {
-                            const unit = bindingByKey.get(ch.key)?.unit ?? ''
-                            return <div key={ch.key}>
-                              <span className="sim-binding-key">{ch.key}</span>：{formatScalar(ch.before, unit)} → <b>{formatScalar(ch.after, unit)}</b>
-                            </div>
-                          })}
-                          {step.events.map((ev, i) => (
-                            <div key={i} className="wrap">
-                              <span className="v03-pill gold">事件</span>
-                              <b>{ev.title}</b>
-                              {ev.rule && <small>（来自规则「{ev.rule}」）</small>}
-                              {ev.description && <small>{ev.description}</small>}
-                            </div>
-                          ))}
-                        </li>
-                      ))}
-                    </ol>
-                  ) : <p>本次推演未产生任何变量变化或事件。</p>}
-                </div>
+                {!playbackOpen && <>
+                  {pro && <div className="wrap" style={{ fontSize: 12.5, color: 'var(--muted)' }}>
+                    <span>引擎 v{activeRun.engineVersion}</span>
+                    <span>终止原因：{activeRun.trace.endReason === 'condition' ? '命中停止条件' : '完成全部步数'}</span>
+                    <span className="sim-fingerprint">指纹 {activeRun.fingerprint.slice(0, 16)}…</span>
+                  </div>}
 
-                {activeRun.receipt && (
-                  <div className="sim-approval-box" aria-label="采纳收据">
+                  {repro && <div className="wrap" role="status">
+                    <span className={'v03-pill ' + (repro.matches ? 'accent' : 'crimson')}>
+                      {repro.matches ? '确定性复算完全一致' : '复算结果与存储指纹不一致'}
+                    </span>
+                    <span className="sim-fingerprint">{repro.fingerprint.slice(0, 20)}…</span>
+                  </div>}
+
+                  {activeRun.program.rules.length > 0 && (
+                    <details>
+                      <summary>查看本次运行使用的规则（{activeRun.program.rules.length} 条）</summary>
+                      <div style={{ marginTop: 8 }}>
+                        <ProgramSummary program={activeRun.program} />
+                      </div>
+                    </details>
+                  )}
+
+                  <RunOverviewChart experiment={expDetail} run={activeRun} calendar={calendar} />
+
+                  <div>
+                    <h4>逐步推演轨迹（{activeRun.trace.timeline.length} 个变化步）</h4>
+                    {activeRun.trace.timeline.length ? (
+                      <ol className="sim-step-list">
+                        {activeRun.trace.timeline.map(step => (
+                          <li key={step.step} className="sim-step-item" data-has-events={step.events.length > 0}>
+                            <div className="wrap between">
+                              <b>第 {step.step} 步 · {timeText(calendar, step.tick, calendar.levels.length - 1)}</b>
+                              <small>刻度 {step.tick}</small>
+                            </div>
+                            {step.changes.map(ch => {
+                              const unit = bindingByKey.get(ch.key)?.unit ?? ''
+                              return <div key={ch.key}>
+                                <span className="sim-binding-key">{ch.key}</span>：{formatScalar(ch.before, unit)} → <b>{formatScalar(ch.after, unit)}</b>
+                              </div>
+                            })}
+                            {step.events.map((ev, i) => (
+                              <div key={i} className="wrap">
+                                <span className="v03-pill gold">事件</span>
+                                <b>{ev.title}</b>
+                                {ev.rule && <small>（来自规则「{ev.rule}」）</small>}
+                                {ev.description && <small>{ev.description}</small>}
+                              </div>
+                            ))}
+                          </li>
+                        ))}
+                      </ol>
+                    ) : <p>本次推演未产生任何变量变化或事件。</p>}
+                  </div>
+                </>}
+
+                {!stateReceiptConflict && activeRun.state === 'accepted' && activeRun.receipt && (
+                  <div ref={receiptRef} className="sim-approval-box" aria-label="采纳收据">
                     <div className="wrap between">
                       <b>已采纳收据 · 写入修订 {activeRun.receipt.revision}</b>
                       <span className="v03-pill accent">世界线：{branchName(expDetail.branchId)}</span>
@@ -1467,8 +1484,8 @@ function SimulationWorkbench({
                   </div>
                 )}
 
-                {activeRun.state !== 'accepted' && (
-                  <div className="sim-approval-box" data-blocked={!!review?.blockers.length} aria-label="差异预览与审批">
+                {!stateReceiptConflict && activeRun.state !== 'accepted' && (
+                  <div ref={approvalRef} className="sim-approval-box" data-blocked={!!review?.blockers.length} aria-label="差异预览与审批">
                     <RemoteStatus error={reviewRemote.error} ready={!!review} retry={reviewRemote.refresh} />
                     {review && <>
                       <div className="wrap between">
@@ -1558,7 +1575,8 @@ function SimulationWorkbench({
                     </>}
                   </div>
                 )}
-              </div>}
+              </div>
+              })()}
             </>}
           </>}
         </section>

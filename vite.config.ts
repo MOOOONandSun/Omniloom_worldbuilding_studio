@@ -18,7 +18,19 @@ export default defineConfig({
       },
     },
   ],
-  build: { outDir: 'dist/client' },
+  build: {
+    outDir: 'dist/client',
+    assetsInlineLimit: 0,
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            { name: 'zod-runtime', test: /node_modules[\\/]zod/ },
+          ],
+        },
+      },
+    },
+  },
   server: {
     host,
     port: devPort,

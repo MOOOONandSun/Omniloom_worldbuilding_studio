@@ -1,7 +1,5 @@
-import { isHistorySection } from './history/common'
-import type { HistorySection } from './history/common'
-import { isV03Section } from './v03/types'
-import type { V03Section } from './v03/types'
+import { isHistorySection, isV03Section } from './sections'
+import type { HistorySection, V03Section } from './sections'
 
 export type WorkspaceRoute =
   | { section: HistorySection }

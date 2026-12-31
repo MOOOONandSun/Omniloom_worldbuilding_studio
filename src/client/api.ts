@@ -1,6 +1,5 @@
-import { projectWriteHeader } from '../shared/projects'
 import type { ProjectError } from '../shared/projects'
-import { databaseGenerationHeader } from '../shared/backups'
+import { databaseGenerationHeader, projectWriteHeader } from './constants'
 
 let pageGeneration: string | undefined
 let authExpiredHandler: ((message: string) => void) | undefined

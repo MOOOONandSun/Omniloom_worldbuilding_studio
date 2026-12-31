@@ -1,5 +1,4 @@
-import { databaseGenerationHeader } from '../../shared/backups'
-import { projectWriteHeader } from '../../shared/projects'
+import { databaseGenerationHeader, projectWriteHeader } from '../constants'
 import {
   buildRequestError,
   checkResponseGeneration,

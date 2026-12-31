@@ -257,19 +257,11 @@ export interface StoryThreadDetail extends StoryThread {
   nodes: StoryThreadNode[]
 }
 
-export const v03Sections = {
-  maps: '历史地图',
-  worldlines: '世界线与快照',
-  knowledge: '角色认知',
-  novels: '小说工坊',
-  'story-threads': '创作线',
-} as const
+import { isV03Section, v03Sections } from '../sections'
+import type { V03Section } from '../sections'
 
-export type V03Section = keyof typeof v03Sections
-
-export function isV03Section(section: string | undefined): section is V03Section {
-  return section !== undefined && Object.hasOwn(v03Sections, section)
-}
+export { isV03Section, v03Sections }
+export type { V03Section }
 
 export const attitudeLabels: Record<KnowledgeAttitude, string> = {
   believes: '相信',

@@ -13,6 +13,7 @@ import type {
   BuiltinTemplate, PageResult, RuleSetCreateResult, RuleSetDeleteResult, RuleSetDetail, RuleSetPatchResult, RuleSetSummary, RuleVersionDetail, RuleVersionSummary,
 } from './types'
 import { formatErrorWithCounts } from '../v11/types'
+import '../v03/v03.css'
 import './v04.css'
 import '../v11/v11.css'
 
