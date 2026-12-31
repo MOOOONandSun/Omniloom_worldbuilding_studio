@@ -754,6 +754,212 @@ button.sim-pb-speed-btn[aria-pressed="true"]:enabled:hover {
   color: var(--muted);
 }
 
+/* ==========================================================================
+   V1.2 · 17.1 一句话向导与 30 秒情景 & 17.3 A/B 推演对照
+   ========================================================================== */
+
+.sim-wiz-shell {
+  display: grid;
+  gap: 12px;
+  border-color: color-mix(in srgb, var(--accent-solid) 32%, var(--line));
+}
+
+.sim-wiz-groups {
+  display: grid;
+  gap: 10px;
+}
+
+.sim-wiz-group-label {
+  display: block;
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--muted);
+  margin-bottom: 6px;
+}
+
+.sim-wiz-pills {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+button.sim-wiz-preset {
+  display: grid;
+  gap: 3px;
+  text-align: left;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  min-height: 0;
+}
+
+button.sim-wiz-preset b {
+  font-size: 14px;
+}
+
+button.sim-wiz-preset span {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+button.sim-wiz-preset[aria-pressed="true"] {
+  border-color: var(--accent-solid);
+  background: color-mix(in srgb, var(--accent-solid) 13%, var(--surface));
+  color: var(--ink);
+  box-shadow: inset 3px 0 var(--gold);
+}
+
+button.sim-wiz-preset[aria-pressed="true"] span {
+  color: var(--ink);
+}
+
+button.sim-wiz-preset[aria-pressed="true"]:enabled:hover {
+  background: color-mix(in srgb, var(--accent-solid) 18%, var(--surface));
+  color: var(--ink);
+}
+
+.sim-wiz-sentence-box {
+  padding: 14px;
+  border-radius: 10px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  display: grid;
+  gap: 12px;
+}
+
+.sim-wiz-sentence {
+  margin: 0;
+  font-size: 16px;
+  line-height: 2.1;
+  color: var(--ink);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+}
+
+input.sim-wiz-inline-input {
+  display: inline-block;
+  width: auto;
+  margin: 0;
+  padding: 3px 8px;
+  min-height: 34px;
+  text-align: center;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  border-color: var(--accent-border);
+  background: var(--surface-alt);
+}
+
+input.sim-wiz-unit-input {
+  width: 6.5ch;
+}
+
+.sim-wiz-unit {
+  font-weight: 600;
+  color: var(--accent-ink);
+}
+
+.sim-wiz-meta-row label {
+  margin: 0;
+}
+
+.sim-wiz-algo {
+  border-top: 1px dashed var(--line);
+  padding-top: 8px;
+}
+
+.sim-wiz-algo summary {
+  margin: 0;
+  font-size: 13.5px;
+}
+
+.sim-wiz-var-list {
+  list-style: none;
+  margin: 6px 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+
+.sim-wiz-var-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  font-variant-numeric: tabular-nums;
+}
+
+.sim-empty-try {
+  display: grid;
+  gap: 14px;
+}
+
+.sim-empty-scenarios {
+  display: grid;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--line);
+}
+
+/* 17.3 A/B Comparison */
+.sim-ab-panel {
+  border-color: color-mix(in srgb, var(--gold) 42%, var(--line));
+}
+
+.sim-ab-pickers {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr);
+  gap: 12px;
+}
+
+.sim-ab-b-fields {
+  display: grid;
+  gap: 8px;
+}
+
+.sim-ab-b-fields label {
+  margin: 0;
+}
+
+.sim-ab-meta-table tr[data-diff="true"] td {
+  background: color-mix(in srgb, var(--gold) 10%, var(--surface));
+}
+
+.sim-ab-legend {
+  margin-top: 8px;
+  font-size: 12.5px;
+  color: var(--muted);
+  gap: 12px;
+}
+
+.sim-ab-cursor-box {
+  display: grid;
+  gap: 10px;
+}
+
+.sim-ab-cursor-box tr[data-diff="true"] td:last-child {
+  font-weight: 700;
+  color: var(--gold-ink);
+}
+
+.sim-ab-side-by-side {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.sim-ab-empty {
+  margin: 0;
+  color: var(--muted);
+}
+
 @media (max-width: 960px) {
   .sim-split {
     grid-template-columns: 1fr;
@@ -761,13 +967,16 @@ button.sim-pb-speed-btn[aria-pressed="true"]:enabled:hover {
   .sim-split > :first-child {
     position: static;
   }
-  .sim-pb-grid {
+  .sim-pb-grid,
+  .sim-ab-pickers,
+  .sim-ab-side-by-side {
     grid-template-columns: 1fr;
   }
 }
 
 @media (max-width: 580px) {
-  .sim-bindings-grid {
+  .sim-bindings-grid,
+  .sim-wiz-pills {
     grid-template-columns: 1fr;
   }
   .sim-approval-box,

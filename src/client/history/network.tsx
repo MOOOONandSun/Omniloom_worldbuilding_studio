@@ -8,6 +8,7 @@ export interface NetworkLink {
   caption: string
   directed: boolean
   pending?: boolean
+  sliceStatus?: 'added' | 'ended' | 'unchanged'
 }
 
 interface Point { x: number; y: number }
@@ -65,20 +66,26 @@ function estimateWidth(text: string, unit = 12) {
   return Math.max(28, Math.ceil(w + 14))
 }
 
-export function Network({ links, label, title, open }: {
+export function Network({ links, label, title, open, inactiveNodes, stableIds }: {
   links: NetworkLink[]
   label: (id: string) => string
   title: string
   open: (id: string) => void
+  inactiveNodes?: ReadonlySet<string>
+  stableIds?: readonly string[]
 }) {
   const arrowId = useId()
   const arrowHiId = useId()
   const svgRef = useRef<SVGSVGElement>(null)
 
-  const ids = useMemo(
-    () => [...new Set(links.flatMap(item => [item.source, item.target]))].slice(0, LIMIT),
-    [links],
-  )
+  const ids = useMemo(() => {
+    const raw = [...new Set(links.flatMap(item => [item.source, item.target]))]
+    if (stableIds && stableIds.length) {
+      const order = new Map(stableIds.map((id, idx) => [id, idx]))
+      raw.sort((a, b) => (order.get(a) ?? 999999) - (order.get(b) ?? 999999) || a.localeCompare(b))
+    }
+    return raw.slice(0, LIMIT)
+  }, [links, stableIds])
   const idSig = ids.join('|')
 
   const [positions, setPositions] = useState<Record<string, Point>>(() => initialPositions(ids))
@@ -286,7 +293,9 @@ export function Network({ links, label, title, open }: {
           if (!a || !b) return null
           const isHi = hovered !== null && (link.source === hovered || link.target === hovered)
           const isDim = hovered !== null && !isHi
-          const marker = link.directed ? `url(#${isHi ? arrowHiId : arrowId})` : undefined
+          const isSliceAdded = link.sliceStatus === 'added'
+          const isSliceEnded = link.sliceStatus === 'ended'
+          const marker = link.directed ? `url(#${isHi || isSliceAdded ? arrowHiId : arrowId})` : undefined
 
           const pairKey = [link.source, link.target].sort().join('::')
           const total = pairCounts.get(pairKey) ?? 1
@@ -314,18 +323,27 @@ export function Network({ links, label, title, open }: {
           // Quadratic midpoint at t=0.5
           const lx = isSelf ? a.x : 0.25 * a.x + 0.5 * mx + 0.25 * b.x
           const ly = isSelf ? a.y - 46 : 0.25 * a.y + 0.5 * my + 0.25 * b.y
-          const cap = clampText(link.caption, 9)
+          const capPrefix = isSliceAdded ? '＋' : isSliceEnded ? '×' : ''
+          const cap = clampText(capPrefix + link.caption, 9)
           const pillW = estimateWidth(cap, 10.5)
+          const sliceNote = isSliceAdded ? '（关系新增）' : isSliceEnded ? '（关系结束）' : ''
 
           return <g key={link.id}>
             <path
               d={d}
-              className={'network-edge' + (link.pending ? ' pending' : '') + (isHi ? ' highlighted' : '') + (isDim ? ' dimmed' : '')}
+              className={
+                'network-edge' +
+                (link.pending ? ' pending' : '') +
+                (isSliceAdded ? ' slice-added' : '') +
+                (isSliceEnded ? ' slice-ended' : '') +
+                (isHi ? ' highlighted' : '') +
+                (isDim ? ' dimmed' : '')
+              }
               markerEnd={marker}
             >
-              <title>{label(link.source)} · {link.caption} · {label(link.target)}</title>
+              <title>{label(link.source)} · {link.caption}{sliceNote} · {label(link.target)}</title>
             </path>
-            {cropped.length <= 28 && <g className={'edge-label' + (isHi ? ' highlighted' : '') + (isDim ? ' dimmed' : '')}>
+            {cropped.length <= 28 && <g className={'edge-label' + (isHi || isSliceAdded ? ' highlighted' : '') + (isDim ? ' dimmed' : '')}>
               <rect className="edge-pill-bg" x={lx - pillW / 2} y={ly - 9} width={pillW} height={18} rx={9} />
               <text className="edge-pill-text" x={lx} y={ly + 3.5} textAnchor="middle">{cap}</text>
             </g>}
@@ -339,13 +357,20 @@ export function Network({ links, label, title, open }: {
           const badgeW = estimateWidth(short, 12)
           const isActive = hovered === id || draggingNode === id
           const isDim = neighborSet !== null && !neighborSet.has(id)
+          const isInactive = !!inactiveNodes?.has(id)
           return <g
             key={id}
             transform={`translate(${pt.x} ${pt.y})`}
-            className={'network-node' + (isActive ? ' active' : '') + (draggingNode === id ? ' dragging' : '') + (isDim ? ' dimmed' : '')}
+            className={
+              'network-node' +
+              (isActive ? ' active' : '') +
+              (draggingNode === id ? ' dragging' : '') +
+              (isDim ? ' dimmed' : '') +
+              (isInactive ? ' slice-inactive' : '')
+            }
             tabIndex={0}
             role="button"
-            aria-label={fullName}
+            aria-label={isInactive ? `${fullName}（此时无生效关系，未记录生死）` : fullName}
             onPointerEnter={() => setHovered(id)}
             onPointerLeave={() => setHovered(cur => cur === id ? null : cur)}
             onFocus={() => setHovered(id)}
@@ -355,7 +380,7 @@ export function Network({ links, label, title, open }: {
               if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(id) }
             }}
           >
-            <title>{fullName}</title>
+            <title>{isInactive ? `${fullName}（此前有关系，当前时刻无生效关系；未记录生死）` : fullName}</title>
             <circle r="12" className="node-ring" />
             <circle r="4.5" className="node-core" />
             <rect className="node-label-bg" x={-badgeW / 2} y={16} width={badgeW} height={20} rx={6} />

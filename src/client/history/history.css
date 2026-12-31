@@ -168,6 +168,296 @@
 .history-reference-value + .history-reference-value::before { content: " / "; }
 .effect-builder { margin-block: 10px 20px; }
 
+/* ---------- V1.2 · 12.2 编年史播放台与密度热力条 ---------- */
+.chronicle-empty {
+  margin: 18px 0;
+  padding: 28px 20px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 12px;
+  background: var(--surface-alt);
+  text-align: center;
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+}
+
+.chronicle-player {
+  margin: 14px 0 20px;
+  padding: 16px;
+  border: 1px solid var(--line-strong);
+  border-radius: 14px;
+  background: var(--surface-alt);
+  display: grid;
+  gap: 12px;
+}
+
+.chronicle-inline-flag {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.chronicle-spotlight {
+  padding: 14px;
+  border-radius: 11px;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--gold);
+  background: var(--surface-elevated);
+  display: grid;
+  gap: 8px;
+}
+
+.chronicle-same-tick-note {
+  font-size: 12.5px;
+  color: var(--gold-ink);
+}
+
+.chronicle-current-events {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+
+.chronicle-current-events li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.chronicle-slice-meta {
+  border-top: 1px dashed var(--line);
+  padding-top: 6px;
+}
+
+.chronicle-controls {
+  display: grid;
+  gap: 10px;
+}
+
+.chronicle-slider-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+}
+
+input.chronicle-range {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  accent-color: var(--accent-solid);
+  min-height: 30px;
+  cursor: pointer;
+}
+
+button.chronicle-speed-btn {
+  min-height: 34px;
+  padding: 4px 10px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.chronicle-cap {
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.chronicle-jump-box summary {
+  margin: 0;
+  font-size: 13px;
+}
+
+.chronicle-heatmap-wrap {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  display: grid;
+  gap: 8px;
+}
+
+.chronicle-heatmap-bars {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(10px, 1fr));
+  align-items: end;
+  gap: 3px;
+  height: 58px;
+  padding: 4px 2px 0;
+}
+
+button.chronicle-heat-bucket {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  align-items: center;
+  height: 100%;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 4px 4px 2px 2px;
+  background: transparent;
+  box-shadow: none;
+}
+
+button.chronicle-heat-bucket:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.chronicle-heat-fill {
+  display: block;
+  width: 100%;
+  border-radius: 4px 4px 2px 2px;
+  background: var(--line);
+  transition: background-color 140ms var(--ease), transform 140ms var(--ease);
+}
+
+button.chronicle-heat-bucket.populated .chronicle-heat-fill {
+  background: color-mix(in srgb, var(--accent-solid) 68%, var(--surface));
+}
+
+button.chronicle-heat-bucket.populated:enabled:hover .chronicle-heat-fill {
+  background: var(--accent-solid);
+}
+
+button.chronicle-heat-bucket.active .chronicle-heat-fill {
+  background: var(--gold);
+}
+
+.chronicle-heat-count {
+  position: absolute;
+  top: 2px;
+  padding: 0 3px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--ink);
+  background: color-mix(in srgb, var(--surface) 84%, transparent);
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+
+button.chronicle-heat-bucket.active .chronicle-heat-count {
+  color: var(--gold-ink);
+  background: var(--surface);
+  box-shadow: 0 1px 2px var(--shadow);
+}
+
+.chronicle-range-band {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px dashed var(--gold-border);
+  background: color-mix(in srgb, var(--gold-soft) 45%, var(--surface));
+  display: grid;
+  gap: 6px;
+}
+
+.chronicle-range-band ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 4px;
+}
+
+.chronicle-range-band li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+/* ---------- V1.2 · 12.3 年代切片星图状态 ---------- */
+.history-network .network-edge.slice-added {
+  stroke: var(--gold);
+  stroke-width: 2.8;
+  opacity: 1;
+}
+
+.history-network .network-edge.slice-ended {
+  stroke: var(--muted);
+  stroke-dasharray: 6 5;
+  stroke-width: 1.6;
+  opacity: 0.52;
+}
+
+.history-network .network-node.slice-inactive {
+  opacity: 0.48;
+}
+
+.history-network .network-node.slice-inactive .node-ring {
+  stroke-dasharray: 4 3;
+  stroke: var(--muted);
+}
+
+.era-slice-bar {
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface-alt);
+  display: grid;
+  gap: 10px;
+  margin: 10px 0 14px;
+}
+
+.era-slice-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.era-slice-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  border: 1px solid var(--line);
+}
+
+.era-slice-badge.added {
+  background: var(--gold-soft);
+  color: var(--gold-ink);
+  border-color: var(--gold-border);
+}
+
+.era-slice-badge.ended {
+  background: var(--surface-alt);
+  color: var(--muted);
+  border-style: dashed;
+}
+
+.era-slice-badge.inactive {
+  background: var(--surface-alt);
+  color: var(--muted);
+}
+
+.family-card[data-slice="added"] {
+  border-color: var(--gold);
+  box-shadow: inset 3px 0 var(--gold);
+}
+
+.family-card[data-slice="ended"] {
+  opacity: 0.62;
+  border-style: dashed;
+}
+
 @media (max-width: 520px) {
   .family-columns { grid-template-columns: minmax(0, 1fr); }
   .history-panel .pair { grid-template-columns: minmax(0, 1fr); }
@@ -176,4 +466,6 @@
   .family-tree > li::before { left: -8px; width: 8px; }
   .timeline-list { padding-left: 16px; }
   .timeline-list li::before { left: -14px; }
+  .chronicle-slider-row { grid-template-columns: 1fr; gap: 4px; }
+  .chronicle-transport button { min-height: 44px; }
 }

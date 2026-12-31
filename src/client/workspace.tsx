@@ -1027,7 +1027,7 @@ export function Workspace({
           hasUnsaved={unsaved > 0}
           restoredElsewhere={restoredElsewhere}
           onBack={() => go('about')}
-          componentProps={{ ...historyProps, version: eventsVersion }}
+          componentProps={{ ...historyProps, version: eventsVersion, onCreateEvent: () => go('events') }}
         />}
         {page === 'graph' && <LazyViewSlot
           key={'gr:' + activeBranch.id}
@@ -1109,14 +1109,17 @@ export function Workspace({
           onBack={() => go('about')}
           componentProps={{
             root,
+            branchRoot: activeBranchRoot,
             branchId: activeBranch.id,
             branchName: activeBranch.name,
             overview: p,
             calendar: activeCalendar,
             pro,
             readOnly: worldDeleted,
+            restoredElsewhere,
             initialMapId: v03Focus.mapId,
             onOpenEntity: open,
+            onOpenEvent: openEventById,
             onOpenWorldTrash: () => go('trash'),
             onActiveMapChange: id => {
               setV03Focus(prev => ({ ...prev, mapId: id }))

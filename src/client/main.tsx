@@ -9,6 +9,11 @@ import { ConfirmDialog, distinguish } from './guide'
 import type { ConfirmRequest } from './guide'
 import { defaultPaletteId, filmPalettes, isFilmPaletteId } from './palettes'
 import type { FilmPaletteId } from './palettes'
+import {
+  auditionCue, getFeedbackPreferences, resetCueDeduplication, setFeedbackPreferences,
+  stopAllAudio, subscribeFeedbackPreferences, unlockAudio,
+} from './feedback'
+import type { MotionPreference } from './feedback'
 import type { WorkspaceNavigation } from './workspace'
 import { LazyViewSlot } from './lazy-view'
 import { BackupPanel } from './recovery/panel'
@@ -111,6 +116,111 @@ function PalettePicker({ palette, onChange }: { palette: FilmPaletteId; onChange
           {item.swatches.map((hex, i) => <i key={i} style={{ background: hex }} />)}
         </span>
       </button>)}
+    </div>}
+  </div>
+}
+
+function FeedbackPicker() {
+  const [open, setOpen] = useState(false)
+  const [prefs, setPrefs] = useState(() => getFeedbackPreferences())
+  const boxRef = useRef<HTMLDivElement>(null)
+  const triggerRef = useRef<HTMLButtonElement>(null)
+
+  useEffect(() => subscribeFeedbackPreferences(() => setPrefs(getFeedbackPreferences())), [])
+
+  useEffect(() => {
+    if (!open) return
+    const onPointer = (e: Event) => {
+      if (!boxRef.current?.contains(e.target as Node)) setOpen(false)
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setOpen(false)
+        requestAnimationFrame(() => triggerRef.current?.focus())
+      }
+    }
+    document.addEventListener('pointerdown', onPointer)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('pointerdown', onPointer)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [open])
+
+  const motionLabels: Record<MotionPreference, string> = {
+    system: '跟随系统',
+    'no-decor': '关闭装饰动画',
+    reduce: '减少动态效果',
+  }
+
+  return <div className="feedback-picker" ref={boxRef}>
+    <button
+      ref={triggerRef}
+      type="button"
+      className="feedback-trigger"
+      aria-expanded={open}
+      aria-haspopup="true"
+      aria-label={prefs.soundEnabled ? '声音与动效偏好（微音效已开启）' : '声音与动效偏好（默认静音）'}
+      onClick={() => setOpen(v => !v)}
+    >
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        {prefs.soundEnabled
+          ? <><path d="M11 5 6 9H3v6h3l5 4Z" /><path d="M15.5 8.5a5 5 0 0 1 0 7" /><path d="M18.5 5.5a9 9 0 0 1 0 13" /></>
+          : <><path d="M11 5 6 9H3v6h3l5 4Z" /><path d="m22 9-6 6" /><path d="m16 9 6 6" /></>}
+      </svg>
+      <span className="feedback-label">{prefs.soundEnabled ? '音效开' : '静音'}</span>
+    </button>
+    {open && <div className="feedback-menu" role="dialog" aria-label="声音与动效偏好">
+      <div className="feedback-section">
+        <div className="wrap between">
+          <b>程序化微音效</b>
+          <button
+            type="button"
+            aria-pressed={prefs.soundEnabled}
+            onClick={() => {
+              const next = !prefs.soundEnabled
+              if (next) unlockAudio()
+              setFeedbackPreferences({ soundEnabled: next })
+            }}
+          >
+            {prefs.soundEnabled ? '已开启' : '已静音'}
+          </button>
+        </div>
+        <small>仅在落点、新建关系/分支与新推演完成时发声，默认静音，仅存本机。</small>
+        <label className="feedback-vol-label">
+          <span>音量 {Math.round(prefs.volume * 100)}%</span>
+          <input
+            type="range"
+            className="feedback-range"
+            min={0}
+            max={100}
+            step={5}
+            aria-label="提示音音量"
+            value={Math.round(prefs.volume * 100)}
+            onChange={e => setFeedbackPreferences({ volume: Number(e.target.value) / 100 })}
+          />
+        </label>
+        <div className="wrap" role="group" aria-label="试听提示音">
+          <button type="button" className="quiet" onClick={() => auditionCue('place')}>试听落点</button>
+          <button type="button" className="quiet" onClick={() => auditionCue('link')}>试听连线</button>
+          <button type="button" className="quiet" onClick={() => auditionCue('finish')}>试听完成</button>
+        </div>
+      </div>
+      <div className="feedback-section">
+        <b>动态效果</b>
+        <div className="feedback-motion-group" role="group" aria-label="动态效果偏好">
+          {(['system', 'no-decor', 'reduce'] as const).map(mode => (
+            <button
+              key={mode}
+              type="button"
+              aria-pressed={prefs.motion === mode}
+              onClick={() => setFeedbackPreferences({ motion: mode })}
+            >
+              {motionLabels[mode]}
+            </button>
+          ))}
+        </div>
+      </div>
     </div>}
   </div>
 }
@@ -506,6 +616,11 @@ function Studio() {
     }
   }
 
+  useEffect(() => {
+    stopAllAudio()
+    resetCueDeduplication()
+  }, [spaceScope, restoredElsewhere, restoreVersion, spaceVersion])
+
   return <>
     <a href="#body" className="skip">跳至工作区</a>
     <header>
@@ -532,6 +647,7 @@ function Studio() {
         <small className="header-status">{busy ? '正在处理…' : publicMode ? '公网测试' : '本机工作台'}</small>
       )}
       <div className="header-controls wrap">
+        <FeedbackPicker />
         <PalettePicker palette={palette} onChange={selectPalette} />
         <button type="button" className="theme-toggle"
           aria-label={theme === 'dark' ? '切换为浅色外观' : '切换为深色外观'}

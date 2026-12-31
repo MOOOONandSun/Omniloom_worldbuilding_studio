@@ -7,6 +7,7 @@ import type { EntityDetail, ProjectOverview, WorldCalendar } from '../../shared/
 import { canSplit } from '../../shared/time'
 import type { EntityState, Statement, TimeFact, TimeHistory, TimeRelation } from '../../shared/time'
 import { formatErrorMessage, request } from '../api'
+import { playCue } from '../feedback'
 import type { Run } from '../main'
 import { CalendarDateInput, coarseBoundaryLabel } from './date-input'
 import { fieldLabel } from '../v03/types'
@@ -196,6 +197,9 @@ export function TimeView({
         method,
         body,
       )
+      if (route === 'relations' && method === 'POST') {
+        playCue('link')
+      }
       setDraft()
       setRetiringId(null)
       setRetiringFactId(null)

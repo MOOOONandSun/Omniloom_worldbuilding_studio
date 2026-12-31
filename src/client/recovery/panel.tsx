@@ -521,6 +521,10 @@ export function BackupPanel({
   const importPct = importProgress && importProgress.total > 0
     ? Math.min(100, Math.round((importProgress.loaded / importProgress.total) * 100))
     : 0
+  const readableBackupBytes = useMemo(
+    () => backups?.available ? backups.entries.reduce((sum, entry) => sum + (Number.isFinite(entry.bytes) ? entry.bytes : 0), 0) : null,
+    [backups],
+  )
 
   return <details className="backup-panel" onToggle={event => {
     const open = event.currentTarget.open
@@ -913,6 +917,53 @@ export function BackupPanel({
           </button>
         </div>
       </div>}
+    </div>
+
+    <div className="transfer-section storage-overview-section" role="region" aria-label="存储概览与维护指引">
+      <h3>存储概览与离线维护指引</h3>
+      <p className="transfer-note">
+        以下口径互不重叠，请勿将单世界 JSON 导出估算、独立备份目录与数据库磁盘文件直接相加。清空回收站会释放逻辑记录供 SQLite 复用空闲页，不会自动触发磁盘整理；网页端不提供一键压缩数据库。
+      </p>
+      <dl className="transfer-metrics storage-metrics">
+        <div>
+          <dt>所选世界单文件 JSON 估算（不含其他世界）</dt>
+          <dd>
+            {!projectId
+              ? '尚未选择世界观'
+              : previewLoading
+                ? '正在预检…'
+                : exportPreview
+                  ? `${formatBytes(exportPreview.bytes)} · ${formatCount(exportPreview.rows)} 行`
+                  : previewUnsupported
+                    ? '当前服务未提供预检'
+                    : '暂未获取'}
+          </dd>
+        </div>
+        <div>
+          <dt>独立整库备份目录（与当前库分开存放）</dt>
+          <dd>
+            {!backups
+              ? '展开后按需读取'
+              : !backups.available
+                ? '内存库无磁盘备份'
+                : `${backups.entries.length} 份可读（${formatBytes(readableBackupBytes ?? 0)}）${backups.unreadable ? ` · 另 ${backups.unreadable} 份损坏未计入` : ''}`}
+          </dd>
+        </div>
+        <div>
+          <dt>SQLite 数据库文件、WAL 日志与可复用空闲页</dt>
+          <dd>待接入后端只读空间分析接口（当前未探测，不将未知显示为 0）</dd>
+        </div>
+      </dl>
+      <details className="storage-maintenance-checklist">
+        <summary>离线整理数据库前的安全检查步骤</summary>
+        <ol>
+          <li>确认当前工作台与所有页签中的编辑草稿均已保存或导出。</li>
+          <li>在上方先创建一份新的「整库备份」，并点击「预览恢复范围」核验备份可读。</li>
+          <li>完全停止本地织界服务进程，确保没有任何并发读写、导入、导出或备份任务在运行。</li>
+          <li>确认数据库所在磁盘至少预留原库体积 2 倍以上的可用空闲空间与额外备份余量。</li>
+          <li>使用后续评审通过的独立本机离线维护工具执行整理，整理完成后核验完整性与世界数量再重启服务；不承诺具体压缩释放体积。</li>
+        </ol>
+      </details>
     </div>
   </details>
 }

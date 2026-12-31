@@ -4,6 +4,7 @@ import type { ProjectOverview, WorldCalendar } from '../../shared/projects'
 import { simulationLimits } from '../../shared/simulation'
 import type { ExecutionConfig, Program, SimulationScalar } from '../../shared/simulation'
 import { request, RequestError } from '../api'
+import { playCue } from '../feedback'
 import { ConfirmDialog, distinguish } from '../guide'
 import type { ConfirmRequest } from '../guide'
 import type { Run } from '../main'
@@ -12,8 +13,12 @@ import { RemoteStatus, timeText, useRemote } from '../history/common'
 import { fieldLabel } from '../v03/types'
 import type { WorldlineBranch } from '../v03/types'
 import { ProgramBuilder, ProgramSummary, RuleSetsManager } from './formula-editor'
+import { SimulationComparePanel } from './compare-panel'
 import { validateAndBuildPlayback } from './playback'
 import { PlaybackTrajectoryChart, SimulationPlaybackPanel } from './playback-panel'
+import { SimulationQuickWizard } from './quick-wizard'
+import { wizardPresets } from './wizard'
+import type { WizardPresetId } from './wizard'
 import {
   blockerLabels, engineModeLabels, formatScalar, mergePagedItems, runStateLabels,
 } from './types'
@@ -257,10 +262,14 @@ function SimulationWorkbench({
   const [manualEdits, setManualEdits] = useState<ManualEditDraft[]>([])
   const [manualEvents, setManualEvents] = useState<ManualEventDraft[]>([])
 
-  // Reproduce, playback & review states
+  // Reproduce, playback, quick wizard & A/B compare states
   const [repro, setRepro] = useState<ReproduceResult>()
   const [reviewRefresh, setReviewRefresh] = useState(0)
   const [playbackOpen, setPlaybackOpen] = useState(false)
+  const [compareOpen, setCompareOpen] = useState(false)
+  const [wizardOpen, setWizardOpen] = useState(false)
+  const [wizardPreset, setWizardPreset] = useState<WizardPresetId>('granary')
+  const autoOpenPlaybackRunRef = useRef<string | null>(null)
   const approvalRef = useRef<HTMLDivElement>(null)
   const receiptRef = useRef<HTMLDivElement>(null)
 
@@ -448,9 +457,18 @@ function SimulationWorkbench({
     ? savedVerId
     : (savedVerItems[0]?.id ?? '')
 
-  useEffect(() => { setRepro(undefined); setPlaybackOpen(false) }, [effectiveRunId, effectiveExpId])
+  useEffect(() => {
+    setRepro(undefined)
+    if (autoOpenPlaybackRunRef.current && autoOpenPlaybackRunRef.current === effectiveRunId) {
+      autoOpenPlaybackRunRef.current = null
+      setPlaybackOpen(true)
+    } else {
+      setPlaybackOpen(false)
+    }
+    setCompareOpen(false)
+  }, [effectiveRunId, effectiveExpId])
   useEffect(() => { setEditExp(undefined); setExpActionError('') }, [effectiveExpId])
-  useEffect(() => { if (restoredElsewhere) setPlaybackOpen(false) }, [restoredElsewhere])
+  useEffect(() => { if (restoredElsewhere) { setPlaybackOpen(false); setCompareOpen(false) } }, [restoredElsewhere])
 
   const activeEntities = useMemo(() => overview.entities.filter(e => !e.archivedAt), [overview.entities])
   const unitShortcuts = useMemo(() => calendarUnitTicks(calendar), [calendar])
@@ -598,6 +616,7 @@ function SimulationWorkbench({
         }
       }
       const created = await request<RunDetail>(`${root}/v04/experiments/${expDetail.id}/runs`, 'POST', payload)
+      playCue('finish', created.id)
       setSelectedRunId(created.id)
       setRunOpen(false)
       setManualEdits([])
@@ -822,12 +841,45 @@ function SimulationWorkbench({
               {showTrash ? '隐藏回收站实验' : '查看回收站实验'}
             </button>
             {!readOnly && (
+              <button
+                type="button"
+                aria-pressed={wizardOpen}
+                onClick={() => setWizardOpen(v => !v)}
+              >
+                {wizardOpen ? '收起一句话试算' : '30 秒试一试'}
+              </button>
+            )}
+            {!readOnly && (
               <button type="button" className="primary" onClick={() => setCreatingExp(v => !v)}>
                 {creatingExp ? '收起新建' : '＋ 新建推演实验'}
               </button>
             )}
           </div>
         </div>
+
+        {wizardOpen && !readOnly && (
+          <SimulationQuickWizard
+            key={wizardPreset}
+            root={root}
+            branchId={activeBranchId}
+            branchName={branchName(activeBranchId)}
+            calendar={calendar}
+            defaultStartTick={0}
+            defaultStepTicks={unitShortcuts[0]?.ticks ?? 1}
+            readOnly={readOnly}
+            restoredElsewhere={restoredElsewhere}
+            initialPreset={wizardPreset}
+            onClose={() => setWizardOpen(false)}
+            onCompleted={(expId, runId) => {
+              setWizardOpen(false)
+              setShowTrash(false)
+              autoOpenPlaybackRunRef.current = runId
+              setSelectedExpId(expId)
+              setSelectedRunId(runId)
+              setRefreshKey(k => k + 1)
+            }}
+          />
+        )}
 
         {creatingExp && !readOnly && <div className="v03-card-alt" aria-label="创建推演实验">
           <h3>创建新推演实验（冻结初始状态）</h3>
@@ -1017,7 +1069,27 @@ function SimulationWorkbench({
 
         <section className="v03-shell" aria-label="实验详情与推演结果">
           {!effectiveExpId ? (
-            <div className="v03-card"><p>在左侧选择一个推演实验，或新建一个实验开始试算。</p></div>
+            <div className="v03-card sim-empty-try">
+              <p style={{ margin: 0 }}>在左侧选择一个推演实验，或新建一个实验开始试算。</p>
+              {!readOnly && !showTrash && !wizardOpen && (
+                <div className="sim-empty-scenarios" aria-label="30 秒试一试入口">
+                  <b>30 秒试一试（不改动世界观，点选只填参数）</b>
+                  <div className="sim-wiz-pills">
+                    {wizardPresets.filter(p => p.group === 'scenario').map(p => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        className="sim-wiz-preset"
+                        onClick={() => { setWizardPreset(p.id); setWizardOpen(true) }}
+                      >
+                        <b>{p.title}</b>
+                        <span>{p.tagline}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
           ) : <>
             <RemoteStatus error={expDetailRemote.error} ready={!!expDetail} retry={expDetailRemote.refresh} />
             {expDetail && <>
@@ -1360,9 +1432,17 @@ function SimulationWorkbench({
                       className={playbackOpen ? '' : 'primary'}
                       aria-pressed={playbackOpen}
                       disabled={restoredElsewhere || !!runDetailRemote.error || stateReceiptConflict}
-                      onClick={() => setPlaybackOpen(v => !v)}
+                      onClick={() => { setCompareOpen(false); setPlaybackOpen(v => !v) }}
                     >
                       {playbackOpen ? '退出回放' : '回放'}
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={compareOpen}
+                      disabled={restoredElsewhere || !!runDetailRemote.error || stateReceiptConflict}
+                      onClick={() => { setPlaybackOpen(false); setCompareOpen(v => !v) }}
+                    >
+                      {compareOpen ? '退出对比' : 'A/B 对比'}
                     </button>
                     <button type="button" disabled={stateReceiptConflict} onClick={runReproduce}>复算校验</button>
                     <button type="button" className="quiet" onClick={() => { runDetailRemote.refresh(); setReviewRefresh(n => n + 1) }}>刷新差异预览</button>
@@ -1404,7 +1484,28 @@ function SimulationWorkbench({
                   />
                 )}
 
-                {!playbackOpen && <>
+                {!stateReceiptConflict && compareOpen && (
+                  <SimulationComparePanel
+                    root={root}
+                    calendar={calendar}
+                    expA={expDetail}
+                    runA={activeRun}
+                    runsOfExpA={runs}
+                    experiments={expItems}
+                    branchName={branchName}
+                    restoredElsewhere={restoredElsewhere}
+                    onClose={() => setCompareOpen(false)}
+                    onJumpToSide={(targetExpId, targetRunId) => {
+                      setCompareOpen(false)
+                      setPlaybackOpen(false)
+                      setSelectedExpId(targetExpId)
+                      setSelectedRunId(targetRunId)
+                      requestAnimationFrame(() => approvalRef.current?.scrollIntoView({ behavior: 'auto', block: 'start' }))
+                    }}
+                  />
+                )}
+
+                {!playbackOpen && !compareOpen && <>
                   {pro && <div className="wrap" style={{ fontSize: 12.5, color: 'var(--muted)' }}>
                     <span>引擎 v{activeRun.engineVersion}</span>
                     <span>终止原因：{activeRun.trace.endReason === 'condition' ? '命中停止条件' : '完成全部步数'}</span>

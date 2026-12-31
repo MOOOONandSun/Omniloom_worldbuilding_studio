@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react'
 import type { KnowledgeGraph, RevisionInfo } from '../../shared/history'
 import type { ProjectOverview, WorldCalendar } from '../../shared/projects'
 import { request, RequestError } from '../api'
+import { playCue } from '../feedback'
 import { ConfirmDialog } from '../guide'
 import type { ConfirmRequest } from '../guide'
 import type { Run } from '../main'
@@ -125,6 +126,7 @@ export function WorldlinesView({
       if (forkUniverseId) payload.universeId = forkUniverseId
       if (forkRealmId) payload.realmId = forkRealmId
       const created = await request<WorldlineBranch>(root + '/v03/branches', 'POST', payload)
+      playCue('link')
       setForkName('')
       setLastFork(created)
       await onBranchesChanged()

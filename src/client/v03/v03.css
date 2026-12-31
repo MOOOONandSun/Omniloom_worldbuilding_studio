@@ -263,6 +263,114 @@
   z-index: 5;
 }
 
+.map-toolbar {
+  gap: 8px;
+}
+
+.map-toolbar button {
+  min-height: 34px;
+  padding: 4px 10px;
+  font-size: 13px;
+}
+
+.map-viewport {
+  touch-action: none;
+  cursor: grab;
+}
+
+.map-viewport.panning {
+  cursor: grabbing;
+}
+
+.map-viewport[data-drag-edit="true"] {
+  cursor: default;
+}
+
+.map-transform-layer {
+  position: absolute;
+  inset: 0;
+  transform-origin: 0 0;
+  will-change: transform;
+}
+
+.map-content-box {
+  position: absolute;
+  border: 1px solid color-mix(in srgb, var(--line-strong) 75%, transparent);
+  background: var(--surface);
+}
+
+.map-arc-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.map-event-arc {
+  fill: none;
+  stroke: var(--gold);
+  stroke-width: 3.2;
+  stroke-dasharray: 10 7;
+  vector-effect: non-scaling-stroke;
+}
+
+.map-pin.draggable {
+  cursor: grab;
+}
+
+.map-pin.dragging-draft {
+  cursor: grabbing;
+  background: var(--gold);
+  color: #14120e;
+  outline: 2px dashed var(--accent-solid);
+  outline-offset: 2px;
+  z-index: 8;
+}
+
+.map-pin.event-hit {
+  background: var(--gold);
+  color: #14120e;
+  border-color: var(--ink);
+}
+
+.map-pin-ghost {
+  position: absolute;
+  transform: translate(-50%, -100%);
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1.5px dashed var(--muted);
+  background: color-mix(in srgb, var(--surface) 78%, transparent);
+  color: var(--muted);
+  font-size: 11px;
+  pointer-events: none;
+  z-index: 2;
+}
+
+@keyframes map-pin-ripple {
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--gold) 65%, transparent); }
+  100% { box-shadow: 0 0 0 14px transparent; }
+}
+
+.map-pin.just-placed {
+  animation: map-pin-ripple 190ms ease-out 1;
+}
+
+.map-drag-bar {
+  border-color: var(--gold-border);
+}
+
+.map-event-link-box {
+  border-color: var(--gold-border);
+}
+
+.map-arc-summary,
+.map-arc-ambiguous {
+  display: grid;
+  gap: 6px;
+}
+
 .map-coord-readout {
   display: flex;
   flex-wrap: wrap;

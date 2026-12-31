@@ -7,9 +7,10 @@ import { distinguish } from '../guide'
 import { CalendarDateInput, defaultPrecision } from '../time/date-input'
 import { RemoteStatus, statusLabels, timelineDate, useRemote } from './common'
 import type { HistoryProps } from './common'
+import { ChroniclePlayer } from './chronicle-player'
 import { Network } from './network'
 
-export function TimelineView({ root, overview, calendar, selection, pro, onOpenEvent, version }: HistoryProps & { version: number }) {
+export function TimelineView({ root, overview, calendar, selection, pro, onSelection, onOpenEvent, onCreateEvent, version }: HistoryProps & { version: number; onCreateEvent?: () => void }) {
   const url = root + '/timeline'
   const [timeFilter, setTimeFilter] = useState(false)
   const [from, setFrom] = useState({ tick: selection.tick as number | null, precision: defaultPrecision(calendar), error: undefined as string | undefined })
@@ -33,6 +34,7 @@ export function TimelineView({ root, overview, calendar, selection, pro, onOpenE
   const byId = new Map(events.map(item => [item.id, item]))
   const active = events.filter(item => item.timing.kind !== 'unknown')
   const pending = events.filter(item => item.timing.kind === 'unknown')
+  const hasFilters = Boolean(status || person || chosen.from !== undefined || chosen.to !== undefined)
   const invalidWindow = from.tick !== null && to.tick !== null && from.tick >= to.tick
   const label = (id: string) => byId.get(id)?.title ?? '事件'
 
@@ -83,7 +85,25 @@ export function TimelineView({ root, overview, calendar, selection, pro, onOpenE
       </div>
     </details>
     <RemoteStatus error={error} ready={!!value} retry={refresh} />
-    {value && <>
+    {value && !events.length && !hasFilters && (
+      <div className="chronicle-empty" aria-label="编年史空态">
+        <p>还没有记录任何事件。</p>
+        {!readOnly && onCreateEvent && (
+          <button type="button" className="primary" onClick={onCreateEvent}>记录第一件事</button>
+        )}
+      </div>
+    )}
+    {value && (events.length > 0 || hasFilters) && <>
+      {events.length > 0 && (
+        <ChroniclePlayer
+          root={root}
+          events={events}
+          calendar={calendar}
+          pro={pro}
+          onOpenEvent={onOpenEvent}
+          onSyncWorkspaceTime={(tick, precision) => onSelection({ ...selection, tick, precision })}
+        />
+      )}
       <h2>按发生时间 · {active.length} 条</h2>
       {active.length ? list(active) : <p>没有符合筛选条件的已定时事件。</p>}
       {!!pending.length && <><h2>时间待定 · {pending.length} 条</h2>{list(pending)}</>}
