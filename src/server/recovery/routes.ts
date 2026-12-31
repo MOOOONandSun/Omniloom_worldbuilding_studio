@@ -68,7 +68,8 @@ export function registerBackups(api: FastifyInstance) {
     z.strictObject({}).parse(request.body)
     return reply.code(201).send(createBackup(database(request)).record)
   })
-  api.get('/backups/:id/preview', async request => previewBackup(database(request), params.parse(request.params).id))
+  api.get('/backups/:id/preview', async request =>
+    previewBackup(database(request), params.parse(request.params).id, generationOf(spaceKey(request))))
   api.get('/backups/:id/delete-preview', async request =>
     previewBackupDeletion(database(request), params.parse(request.params).id, generationOf(spaceKey(request))))
   api.delete('/backups/:id', async request => {
@@ -78,7 +79,7 @@ export function registerBackups(api: FastifyInstance) {
   })
   api.post('/backups/:id/restore', async (request, reply) => {
     const { token } = confirm.parse(request.body)
-    const result = restoreBackup(database(request), params.parse(request.params).id, token)
+    const result = restoreBackup(database(request), params.parse(request.params).id, token, generationOf(spaceKey(request)))
     reply.header(databaseGenerationHeader, bumpGeneration(spaceKey(request)))
     return result
   })
