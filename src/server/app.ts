@@ -7,6 +7,7 @@ import { apiOrigin, apiPort, devPort, isAllowedRequest } from './local.js'
 import { clientKeyFromRequest, PublicSpaceManager } from './public-spaces.js'
 import type { PublicSpaceSession, PublicTestConfig } from './public-spaces.js'
 import { openStorage } from './storage/index.js'
+import { registerStorageUsage, storageUsagePath } from './storage/routes.js'
 import { registerProjects } from './projects/routes.js'
 import { registerDocuments } from './documents/routes.js'
 import { registerTime } from './time/routes.js'
@@ -146,11 +147,14 @@ export function createApp(options: CreateAppOptions = {}) {
           }
           // Import previews use temporary databases only, even on the first visit.
           if (request.method === 'POST' && request.routeOptions.url === '/api/projects/import/preview') return
+          // Usage reads must not initialize or migrate an unopened space (including HEAD).
+          if (request.routeOptions.url === '/api' + storageUsagePath) return
           request.db = publicSpaces.getDatabase(session.spaceId)
         })
       }
 
       registerBackups(api)
+      registerStorageUsage(api, publicSpaces)
       // Workspace routes inherit the project API's write guard and error handler.
       registerDocuments(api)
       registerTime(api)

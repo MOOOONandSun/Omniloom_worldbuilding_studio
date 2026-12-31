@@ -6,6 +6,8 @@ import type { DatabaseSync } from 'node:sqlite'
 import { resolvePublicMode, resolvePublicOrigin } from './local.js'
 import type { PublicMode } from './local.js'
 import { openStorage } from './storage/index.js'
+import { storageFiles } from './storage/files.js'
+import { ProjectRequestError } from './projects/store.js'
 
 export const sessionCookieName = 'omniloom_session'
 export const defaultPublicSpacesDir = join(import.meta.dirname, '../../../data/test-spaces')
@@ -299,10 +301,20 @@ export class PublicSpaceManager {
     return join(this.spacesDir, `space-${spaceId}.sqlite`)
   }
 
+  openedDatabase(spaceId: string): DatabaseSync | undefined {
+    return this.pools.get(spaceId)
+  }
+
   getDatabase(spaceId: string): DatabaseSync {
-    const existing = this.pools.get(spaceId)
+    const existing = this.openedDatabase(spaceId)
     if (existing) return existing
-    const db = openStorage(this.spaceFilePath(spaceId))
+    const file = this.spaceFilePath(spaceId)
+    // Reject aliases before a normal workspace request can open or migrate a different space.
+    const files = Object.values(storageFiles(file))
+    if (files.some(info => info.status === 'unknown')) {
+      throw new ProjectRequestError(409, 'SPACE_FILE_UNAVAILABLE', '无法安全打开当前空间，请检查独立空间文件')
+    }
+    const db = openStorage(file)
     this.pools.set(spaceId, db)
     return db
   }
